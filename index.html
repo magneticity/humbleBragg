@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>humbleBragg</title>
+    <link rel="stylesheet" href="src/styles.css">
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="panel setup-panel" aria-labelledby="setup-title">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">humbleBragg</p>
+            <h1 id="setup-title">XRD Setup</h1>
+          </div>
+          <button id="simulate-button" class="primary-button" type="button">Simulate</button>
+        </div>
+
+        <form id="setup-form" class="form-grid">
+          <fieldset>
+            <legend>Unit Cell</legend>
+            <label>a <input name="a" type="number" min="0.1" step="0.01" value="5.431"></label>
+            <label>b <input name="b" type="number" min="0.1" step="0.01" value="5.431"></label>
+            <label>c <input name="c" type="number" min="0.1" step="0.01" value="5.431"></label>
+            <label>alpha <input name="alpha" type="number" min="1" max="179" step="0.1" value="90"></label>
+            <label>beta <input name="beta" type="number" min="1" max="179" step="0.1" value="90"></label>
+            <label>gamma <input name="gamma" type="number" min="1" max="179" step="0.1" value="90"></label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Atoms</legend>
+            <p class="field-note">Fractional coordinates for the full basis in the selected cell.</p>
+            <textarea name="atoms" rows="7" spellcheck="false">Si 0 0 0
+Si 0.25 0.25 0.25
+Si 0.5 0.5 0
+Si 0.75 0.75 0.25
+Si 0.5 0 0.5
+Si 0.75 0.25 0.75
+Si 0 0.5 0.5
+Si 0.25 0.75 0.75</textarea>
+          </fieldset>
+
+          <fieldset>
+            <legend>Beam and Scan</legend>
+            <label>Wavelength <input name="wavelength" type="number" min="0.01" step="0.0001" value="1.5406"></label>
+            <label>2theta min <input name="twoThetaMin" type="number" min="0" max="179" step="0.1" value="10"></label>
+            <label>2theta max <input name="twoThetaMax" type="number" min="1" max="179" step="0.1" value="90"></label>
+            <label>Peak width <input name="fwhm" type="number" min="0.02" step="0.01" value="0.18"></label>
+            <label>Max hkl <input name="maxIndex" type="number" min="1" max="16" step="1" value="8"></label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Orientation</legend>
+            <label>Roll <input name="roll" type="range" min="-180" max="180" value="16"></label>
+            <label>Pitch <input name="pitch" type="range" min="-180" max="180" value="-20"></label>
+            <label>Yaw <input name="yaw" type="range" min="-180" max="180" value="34"></label>
+            <label>Texture <input name="texture" type="range" min="0" max="1" step="0.01" value="0.25"></label>
+          </fieldset>
+        </form>
+      </section>
+
+      <section class="panel data-panel" aria-labelledby="data-title">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">Simulated data</p>
+            <h2 id="data-title">Powder Pattern</h2>
+          </div>
+          <output id="peak-count">0 peaks</output>
+        </div>
+        <canvas id="pattern-canvas" width="1200" height="620" aria-label="Simulated XRD pattern"></canvas>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>hkl</th>
+                <th>d</th>
+                <th>2theta</th>
+                <th>Relative I</th>
+              </tr>
+            </thead>
+            <tbody id="peaks-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel visual-panel" aria-labelledby="visual-title">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">Structure view</p>
+            <h2 id="visual-title">Cell, Geometry, Texture</h2>
+          </div>
+          <output id="orientation-readout">0 / 0 / 0</output>
+        </div>
+        <div class="visual-stack">
+          <section class="visual-section">
+            <div class="visual-title-row">
+              <h3>Unit Cell</h3>
+              <span>fractional basis</span>
+            </div>
+            <canvas id="cell-canvas" width="820" height="430" aria-label="Unit cell and atoms"></canvas>
+          </section>
+          <section class="visual-section">
+            <div class="visual-title-row">
+              <h3>Scattering Geometry</h3>
+              <span>powder Bragg-Brentano sketch</span>
+            </div>
+            <canvas id="geometry-canvas" width="820" height="310" aria-label="Incident beam, sample, and detector geometry"></canvas>
+          </section>
+          <section class="visual-section">
+            <div class="visual-title-row">
+              <h3>Texture</h3>
+              <span>orientation distribution placeholder</span>
+            </div>
+            <canvas id="texture-canvas" width="820" height="310" aria-label="Texture distribution sketch"></canvas>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="src/app.js"></script>
+  </body>
+</html>
