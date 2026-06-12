@@ -1,21 +1,38 @@
-import { latticeVectors, parseAtoms, simulatePowderPattern } from "./xrd.js";
+import { CellViewer } from "./cell-viewer.js";
+import { energyKeVFromWavelength, parseAtoms, prepareStructure, simulateXrd } from "./xrd.js";
 
 const form = document.querySelector("#setup-form");
 const simulateButton = document.querySelector("#simulate-button");
 const patternCanvas = document.querySelector("#pattern-canvas");
-const cellCanvas = document.querySelector("#cell-canvas");
+const orientationViewer = new CellViewer(document.querySelector("#orientation-viewer"), {
+  enableControls: false,
+  view: "lab-front"
+});
+const inspectViewer = new CellViewer(document.querySelector("#inspect-viewer"), { applyOrientation: false });
 const geometryCanvas = document.querySelector("#geometry-canvas");
 const textureCanvas = document.querySelector("#texture-canvas");
 const peaksBody = document.querySelector("#peaks-body");
 const peakCount = document.querySelector("#peak-count");
 const orientationReadout = document.querySelector("#orientation-readout");
+const dataTitle = document.querySelector("#data-title");
+const geometryModeLabel = document.querySelector("#geometry-mode-label");
+const orientationViewLabel = document.querySelector("#orientation-view-label");
+const beamEnergy = document.querySelector("#beam-energy");
+const expandedAtoms = document.querySelector("#expanded-atoms");
+const atomsLegend = document.querySelector("#atoms-legend");
+const atomsModeNote = document.querySelector("#atoms-mode-note");
 
 simulateButton.addEventListener("click", update);
-form.addEventListener("input", update);
+form.addEventListener("input", handleFormInput);
 update();
 
 function readState() {
   const data = new FormData(form);
+  const inputAtoms = parseAtoms(data.get("atoms"));
+  const structure = prepareStructure(inputAtoms, {
+    structureMode: data.get("structureMode"),
+    spaceGroup: data.get("spaceGroup")
+  });
   return {
     cell: {
       a: number(data, "a"),
@@ -25,12 +42,17 @@ function readState() {
       beta: number(data, "beta"),
       gamma: number(data, "gamma")
     },
-    atoms: parseAtoms(data.get("atoms")),
+    atoms: structure.atoms,
+    structure,
+    structureMode: data.get("structureMode"),
+    spaceGroup: data.get("spaceGroup"),
+    mode: data.get("mode"),
     wavelength: number(data, "wavelength"),
     twoThetaMin: number(data, "twoThetaMin"),
     twoThetaMax: number(data, "twoThetaMax"),
     fwhm: number(data, "fwhm"),
     maxIndex: number(data, "maxIndex"),
+    rockingAcceptance: number(data, "rockingAcceptance"),
     orientation: {
       roll: number(data, "roll"),
       pitch: number(data, "pitch"),
@@ -43,17 +65,64 @@ function readState() {
 function update() {
   try {
     const state = readState();
-    const result = simulatePowderPattern(state);
+    const result = simulateXrd(state);
     drawPattern(patternCanvas, result.profile, result.peaks, state);
-    drawCell(cellCanvas, state);
+    orientationViewer.update(orientationViewerState(state));
+    inspectViewer.update(state);
     drawGeometry(geometryCanvas, state, result.peaks);
     drawTexture(textureCanvas, state);
-    renderPeaks(result.peaks);
+    renderPeaks(result.peaks, state);
     peakCount.textContent = `${result.peaks.length} peaks`;
+    dataTitle.textContent = patternTitle(state.mode);
+    geometryModeLabel.textContent = geometryLabel(state.mode);
+    orientationViewLabel.textContent = isSingleCrystalMode(state.mode) ? "crystal orientation used by simulation" : "representative powder crystallite";
+    beamEnergy.textContent = `${energyKeVFromWavelength(state.wavelength).toFixed(3)} keV`;
+    updateStructureText(state);
     orientationReadout.textContent = `${state.orientation.roll} / ${state.orientation.pitch} / ${state.orientation.yaw}`;
   } catch (error) {
     peakCount.textContent = error.message;
   }
+}
+
+function updateStructureText(state) {
+  if (state.structureMode === "asymmetric-unit") {
+    atomsLegend.textContent = "Atoms: Asymmetric Unit";
+    atomsModeNote.textContent = `Enter only the unique crystallographic site(s) before ${state.spaceGroup} symmetry is applied. Multiple inequivalent sites are allowed.`;
+    const duplicateText = state.structure.duplicateAtomCount > 0 ? `, ${state.structure.duplicateAtomCount} duplicates merged` : "";
+    expandedAtoms.textContent = `${state.structure.inputAtomCount} input -> ${state.atoms.length} atoms${duplicateText}`;
+  } else {
+    atomsLegend.textContent = "Atoms: Full Basis";
+    atomsModeNote.textContent = "Enter every atom in the full unit-cell basis. No symmetry expansion is applied.";
+    expandedAtoms.textContent = `${state.atoms.length} atoms`;
+  }
+}
+
+function handleFormInput(event) {
+  syncOrientationInputs(event);
+  update();
+}
+
+function syncOrientationInputs(event) {
+  const axis = event.target.dataset.orientationAxis ?? event.target.dataset.orientationValue;
+  if (!axis) return;
+
+  const value = clamp(Number(event.target.value), -180, 180);
+  for (const input of form.querySelectorAll(`[data-orientation-axis="${axis}"], [data-orientation-value="${axis}"]`)) {
+    input.value = String(value);
+  }
+}
+
+function orientationViewerState(state) {
+  if (isSingleCrystalMode(state.mode)) return state;
+  return {
+    ...state,
+    orientation: {
+      ...state.orientation,
+      roll: 0,
+      pitch: 0,
+      yaw: 0
+    }
+  };
 }
 
 function drawPattern(canvas, profile, peaks, state) {
@@ -108,78 +177,29 @@ function drawPattern(canvas, profile, peaks, state) {
   ctx.restore();
 }
 
-function drawCell(canvas, state) {
-  const ctx = canvas.getContext("2d");
-  const { width, height } = canvas;
-  const orientation = state.orientation;
-  const vectors = latticeVectors(state.cell);
-  const corners = [
-    [0, 0, 0],
-    vectors[0],
-    vectors[1],
-    vectors[2],
-    add3(vectors[0], vectors[1]),
-    add3(vectors[0], vectors[2]),
-    add3(vectors[1], vectors[2]),
-    add3(add3(vectors[0], vectors[1]), vectors[2])
-  ];
-  const rotated = corners.map((corner) => rotate(corner, orientation));
-  const scale = 52 / Math.max(state.cell.a, state.cell.b, state.cell.c);
-  const projected = rotated.map((point) => project(point, width, height, scale));
-  const edges = [[0, 1], [0, 2], [0, 3], [1, 4], [1, 5], [2, 4], [2, 6], [3, 5], [3, 6], [4, 7], [5, 7], [6, 7]];
-
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#f6f4ef";
-  ctx.fillRect(0, 0, width, height);
-
-  const atomPoints = state.atoms.map((atom) => {
-    const cartesian = add3(add3(scale3(vectors[0], atom.x), scale3(vectors[1], atom.y)), scale3(vectors[2], atom.z));
-    return {
-      ...project(rotate(cartesian, orientation), width, height, scale),
-      element: atom.element
-    };
-  });
-
-  ctx.strokeStyle = "#263140";
-  ctx.lineWidth = 3;
-  edges.forEach(([from, to]) => line(ctx, projected[from].x, projected[from].y, projected[to].x, projected[to].y));
-
-  atomPoints
-    .sort((a, b) => a.y - b.y)
-    .forEach((atom) => {
-      ctx.beginPath();
-      ctx.fillStyle = atomColor(atom.element);
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 2;
-      ctx.arc(atom.x, atom.y, 9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    });
-
-  drawAxis(ctx, width, height, rotate([2.4, 0, 0], orientation), "#c84a31", "a");
-  drawAxis(ctx, width, height, rotate([0, 2.4, 0], orientation), "#2e766f", "b");
-  drawAxis(ctx, width, height, rotate([0, 0, 2.4], orientation), "#2f5fa8", "c");
-
-  ctx.fillStyle = "#263140";
-  ctx.font = "16px system-ui";
-  ctx.fillText("crystal axes", 34, 44);
-}
-
 function drawGeometry(canvas, state, peaks) {
   const ctx = canvas.getContext("2d");
   const { width, height } = canvas;
   const sample = { x: width * 0.48, y: height * 0.58 };
   const representativePeak = peaks.find((peak) => peak.relativeIntensity > 20) ?? peaks[0];
   const twoTheta = representativePeak?.twoTheta ?? 40;
-  const detectorAngle = -twoTheta * Math.PI / 180;
-  const detector = {
-    x: sample.x + Math.cos(detectorAngle) * 245,
-    y: sample.y + Math.sin(detectorAngle) * 245
-  };
+  const isThetaTwoTheta = state.mode === "single-crystal-theta-2theta";
+  const theta = twoTheta / 2;
+  const detectorAngle = isThetaTwoTheta ? -theta * Math.PI / 180 : -twoTheta * Math.PI / 180;
+  const detector = isThetaTwoTheta
+    ? {
+        x: sample.x + Math.cos(detectorAngle) * 245,
+        y: sample.y + Math.sin(detectorAngle) * 245
+      }
+    : {
+        x: sample.x + Math.cos(detectorAngle) * 245,
+        y: sample.y + Math.sin(detectorAngle) * 245
+      };
 
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = "#f7f8fb";
   ctx.fillRect(0, 0, width, height);
+  drawLabAxes(ctx, width - 150, height - 74, 52);
 
   ctx.strokeStyle = "#c4ccd9";
   ctx.lineWidth = 2;
@@ -187,12 +207,21 @@ function drawGeometry(canvas, state, peaks) {
   ctx.arc(sample.x, sample.y, 245, -Math.PI, 0.15, false);
   ctx.stroke();
 
-  arrow(ctx, 70, sample.y, sample.x - 28, sample.y, "#d45a3a");
-  arrow(ctx, sample.x + 32, sample.y, detector.x, detector.y, "#2f5fa8");
+  if (isThetaTwoTheta) {
+    const incidentStart = {
+      x: sample.x - Math.cos(theta * Math.PI / 180) * 245,
+      y: sample.y - Math.sin(theta * Math.PI / 180) * 245
+    };
+    arrow(ctx, incidentStart.x, incidentStart.y, sample.x - 20, sample.y - 2, "#d45a3a");
+    arrow(ctx, sample.x + 20, sample.y - 2, detector.x, detector.y, "#2f5fa8");
+  } else {
+    arrow(ctx, 70, sample.y, sample.x - 28, sample.y, "#d45a3a");
+    arrow(ctx, sample.x + 32, sample.y, detector.x, detector.y, "#2f5fa8");
+  }
 
   ctx.save();
   ctx.translate(sample.x, sample.y);
-  ctx.rotate(state.orientation.yaw * Math.PI / 180);
+  ctx.rotate(sampleSketchAngle(state) * Math.PI / 180);
   ctx.fillStyle = "#263140";
   ctx.fillRect(-62, -8, 124, 16);
   ctx.restore();
@@ -204,9 +233,49 @@ function drawGeometry(canvas, state, peaks) {
 
   ctx.fillStyle = "#263140";
   ctx.font = "18px system-ui";
-  ctx.fillText("incident beam", 70, sample.y - 26);
+  ctx.fillText(incidentBeamLabel(state.mode), 70, sample.y - 26);
   ctx.fillText("sample", sample.x - 34, sample.y + 45);
   ctx.fillText(`detector near ${twoTheta.toFixed(1)} deg`, detector.x - 86, detector.y - 28);
+  if (isThetaTwoTheta) {
+    ctx.fillText(`theta ${theta.toFixed(1)} deg`, sample.x - 24, sample.y - 64);
+  }
+}
+
+function sampleSketchAngle(state) {
+  const angle = sampleSketchAngleValue(state);
+  document.body.dataset.geometrySampleAngle = String(angle);
+  return angle;
+}
+
+function sampleSketchAngleValue(state) {
+  if (state.mode === "single-crystal-theta-2theta") {
+    return state.orientation.pitch;
+  }
+  return 0;
+}
+
+function drawLabAxes(ctx, x, y, size) {
+  ctx.save();
+  ctx.lineWidth = 3;
+  arrow(ctx, x, y, x + size, y, "#c84a31", 10);
+  arrow(ctx, x, y, x, y - size, "#2f5fa8", 10);
+  ctx.beginPath();
+  ctx.strokeStyle = "#2e766f";
+  ctx.fillStyle = "#2e766f";
+  ctx.arc(x, y, 10, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#263140";
+  ctx.font = "bold 15px system-ui";
+  ctx.fillText("x", x + size + 10, y + 5);
+  ctx.fillText("z", x - 5, y - size - 12);
+  ctx.fillText("y", x + 15, y + 22);
+  ctx.font = "13px system-ui";
+  ctx.fillText("lab axes", x - 22, y + 42);
+  ctx.restore();
 }
 
 function drawTexture(canvas, state) {
@@ -254,7 +323,8 @@ function drawTexture(canvas, state) {
   ctx.fillText(`texture strength ${(sharpness * 100).toFixed(0)}%`, 28, 42);
 }
 
-function renderPeaks(peaks) {
+function renderPeaks(peaks, state) {
+  const isSingleCrystal = isSingleCrystalMode(state.mode);
   peaksBody.innerHTML = peaks
     .slice(0, 18)
     .map((peak) => `
@@ -263,13 +333,42 @@ function renderPeaks(peaks) {
         <td>${peak.d.toFixed(4)}</td>
         <td>${peak.twoTheta.toFixed(3)}</td>
         <td>${peak.relativeIntensity.toFixed(1)}</td>
+        <td class="single-crystal-only">${isSingleCrystal ? peak.angularError.toFixed(3) : ""}</td>
+        <td class="single-crystal-only">${isSingleCrystal ? peak.detectorAzimuth.toFixed(1) : ""}</td>
       </tr>
     `)
     .join("");
+  document.body.dataset.mode = state.mode;
+}
+
+function isSingleCrystalMode(mode) {
+  return mode === "single-crystal" || mode === "single-crystal-theta-2theta";
+}
+
+function patternTitle(mode) {
+  if (mode === "single-crystal") return "Fixed Single-Crystal Reflections";
+  if (mode === "single-crystal-theta-2theta") return "Single-Crystal Theta-2Theta";
+  return "Powder Pattern";
+}
+
+function geometryLabel(mode) {
+  if (mode === "single-crystal") return "fixed beam plus oriented reciprocal lattice";
+  if (mode === "single-crystal-theta-2theta") return "symmetric scan in the x-z plane";
+  return "ideal powder 2theta scan";
+}
+
+function incidentBeamLabel(mode) {
+  if (mode === "single-crystal") return "fixed incident beam";
+  if (mode === "powder") return "representative beam";
+  return "incident beam";
 }
 
 function number(data, key) {
   return Number(data.get(key));
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, Number.isFinite(value) ? value : 0));
 }
 
 function line(ctx, x1, y1, x2, y2) {
@@ -279,7 +378,7 @@ function line(ctx, x1, y1, x2, y2) {
   ctx.stroke();
 }
 
-function arrow(ctx, x1, y1, x2, y2, color) {
+function arrow(ctx, x1, y1, x2, y2, color, headSize = 16) {
   const angle = Math.atan2(y2 - y1, x2 - x1);
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
@@ -287,58 +386,8 @@ function arrow(ctx, x1, y1, x2, y2, color) {
   line(ctx, x1, y1, x2, y2);
   ctx.beginPath();
   ctx.moveTo(x2, y2);
-  ctx.lineTo(x2 - 16 * Math.cos(angle - 0.45), y2 - 16 * Math.sin(angle - 0.45));
-  ctx.lineTo(x2 - 16 * Math.cos(angle + 0.45), y2 - 16 * Math.sin(angle + 0.45));
+  ctx.lineTo(x2 - headSize * Math.cos(angle - 0.45), y2 - headSize * Math.sin(angle - 0.45));
+  ctx.lineTo(x2 - headSize * Math.cos(angle + 0.45), y2 - headSize * Math.sin(angle + 0.45));
   ctx.closePath();
   ctx.fill();
-}
-
-function drawAxis(ctx, width, height, vector, color, label) {
-  const origin = { x: width * 0.5, y: height * 0.55 };
-  const end = { x: origin.x + vector[0] * 42, y: origin.y - vector[1] * 42 - vector[2] * 18 };
-  arrow(ctx, origin.x, origin.y, end.x, end.y, color);
-  ctx.fillStyle = color;
-  ctx.font = "bold 22px system-ui";
-  ctx.fillText(label, end.x + 10, end.y);
-}
-
-function rotate(point, orientation) {
-  const roll = orientation.roll * Math.PI / 180;
-  const pitch = orientation.pitch * Math.PI / 180;
-  const yaw = orientation.yaw * Math.PI / 180;
-  let [x, y, z] = point;
-
-  [y, z] = [y * Math.cos(roll) - z * Math.sin(roll), y * Math.sin(roll) + z * Math.cos(roll)];
-  [x, z] = [x * Math.cos(pitch) + z * Math.sin(pitch), -x * Math.sin(pitch) + z * Math.cos(pitch)];
-  [x, y] = [x * Math.cos(yaw) - y * Math.sin(yaw), x * Math.sin(yaw) + y * Math.cos(yaw)];
-  return [x, y, z];
-}
-
-function project(point, width, height, scale) {
-  return {
-    x: width * 0.5 + point[0] * scale + point[2] * scale * 0.35,
-    y: height * 0.55 - point[1] * scale - point[2] * scale * 0.42
-  };
-}
-
-function add3(a, b) {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-}
-
-function scale3(vector, scalar) {
-  return [vector[0] * scalar, vector[1] * scalar, vector[2] * scalar];
-}
-
-function atomColor(element) {
-  const colors = {
-    Si: "#7b8798",
-    O: "#d45a3a",
-    C: "#263140",
-    H: "#c4ccd9",
-    Fe: "#9f4b2f",
-    Cu: "#b46f2a",
-    Al: "#8a98a8",
-    Ti: "#5f7897"
-  };
-  return colors[element] ?? "#2e766f";
 }

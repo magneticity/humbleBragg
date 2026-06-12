@@ -4,7 +4,8 @@
   "description": "Interactive X-ray diffraction simulation tools.",
   "type": "module",
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "test:browser": "node --test tests/browser/*.test.js"
   },
   "keywords": [
     "xrd",
@@ -12,5 +13,11 @@
     "crystallography",
     "simulation"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "three": "^0.184.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.60.0"
+  }
 }

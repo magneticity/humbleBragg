@@ -16,6 +16,7 @@
 
 body {
   margin: 0;
+  overflow: hidden;
   background: #eceff4;
   color: var(--ink);
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -23,6 +24,7 @@ body {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
 }
@@ -31,19 +33,25 @@ textarea {
   display: grid;
   grid-template-columns: minmax(320px, 420px) minmax(520px, 1.5fr) minmax(380px, 1fr);
   gap: 12px;
-  min-height: 100vh;
+  height: 100vh;
   padding: 12px;
+  overflow: hidden;
 }
 
 .panel {
   min-width: 0;
-  overflow: hidden;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  overflow-x: hidden;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel);
 }
 
 .panel-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -51,6 +59,7 @@ textarea {
   min-height: 82px;
   padding: 18px;
   border-bottom: 1px solid var(--line);
+  background: var(--panel);
 }
 
 .eyebrow {
@@ -111,6 +120,7 @@ label {
 }
 
 input,
+select,
 textarea {
   width: 100%;
   border: 1px solid var(--line);
@@ -123,6 +133,21 @@ textarea {
 input[type="range"] {
   padding: 0;
   accent-color: var(--accent);
+}
+
+.orientation-control {
+  grid-column: 1 / -1;
+}
+
+.slider-input-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 86px;
+  gap: 10px;
+  align-items: center;
+}
+
+.slider-input-pair input[type="number"] {
+  padding-inline: 8px;
 }
 
 textarea {
@@ -148,8 +173,153 @@ canvas {
   height: auto;
 }
 
+.cell-viewer {
+  position: relative;
+  width: 100%;
+  height: 340px;
+  min-height: 280px;
+  background: #f6f4ef;
+  cursor: grab;
+  touch-action: none;
+}
+
+.compact-viewer {
+  height: 340px;
+  min-height: 280px;
+}
+
+.locked-viewer {
+  cursor: default;
+}
+
+.cell-viewer:active {
+  cursor: grabbing;
+}
+
+.cell-viewer canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.lab-axis-triad {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2;
+  width: 96px;
+  height: 96px;
+  pointer-events: none;
+}
+
+.axis-line {
+  position: absolute;
+  left: 28px;
+  bottom: 28px;
+  display: block;
+  width: 48px;
+  height: 3px;
+  border-radius: 999px;
+  transform-origin: 0 50%;
+}
+
+.axis-line::after {
+  position: absolute;
+  right: -2px;
+  top: 50%;
+  width: 0;
+  height: 0;
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+  content: "";
+  transform: translateY(-50%);
+}
+
+.axis-x {
+  background: #c84a31;
+}
+
+.axis-x::after {
+  border-left: 10px solid #c84a31;
+}
+
+.axis-z {
+  background: #2f5fa8;
+  transform: rotate(-90deg);
+}
+
+.axis-z::after {
+  border-left: 10px solid #2f5fa8;
+}
+
+.axis-y {
+  position: absolute;
+  left: 19px;
+  bottom: 19px;
+  display: block;
+  width: 18px;
+  height: 18px;
+  border: 3px solid #2e766f;
+  border-radius: 50%;
+}
+
+.axis-y::after {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2e766f;
+  content: "";
+  transform: translate(-50%, -50%);
+}
+
+.axis-label {
+  position: absolute;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.label-x {
+  right: 0;
+  bottom: 22px;
+}
+
+.label-y {
+  left: 42px;
+  bottom: 6px;
+}
+
+.label-z {
+  left: 22px;
+  top: 0;
+}
+
+.locked-viewer,
+.locked-viewer:active,
+.locked-viewer canvas,
+.locked-viewer:active canvas {
+  cursor: default;
+}
+
 .visual-stack {
   display: grid;
+}
+
+.cell-viewer-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+}
+
+.cell-viewer-pair .visual-section {
+  border-bottom: 0;
+}
+
+.cell-viewer-pair .visual-section:first-child {
+  border-right: 1px solid var(--line);
 }
 
 .visual-section {
@@ -223,6 +393,10 @@ output {
   white-space: nowrap;
 }
 
+body:not([data-mode="single-crystal"]) .single-crystal-only {
+  display: none;
+}
+
 @media (max-width: 1250px) {
   .app-shell {
     grid-template-columns: minmax(320px, 420px) minmax(520px, 1fr);
@@ -233,9 +407,31 @@ output {
   }
 }
 
+@media (max-width: 1040px) {
+  .cell-viewer-pair {
+    grid-template-columns: 1fr;
+  }
+
+  .cell-viewer-pair .visual-section:first-child {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
 @media (max-width: 860px) {
+  body {
+    overflow: auto;
+  }
+
   .app-shell {
     grid-template-columns: 1fr;
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+
+  .panel {
+    max-height: none;
   }
 
   .visual-panel,
