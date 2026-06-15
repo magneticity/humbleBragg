@@ -1,0 +1,96 @@
+*data for   ICSD # 108465 - File created with release 2017.1
+Copyright   (C)2017 by FIZ Karlsruhe – Leibniz Institute for Information 
+            Infrastructure. All rights reserved.
+Coll Code   108465
+Rec  Date   2006/10/01
+Mod  Date   2007/08/01
+Chem Name   Iron rhodium (1/1)
+Structured  Fe Rh
+Sum         Fe1 Rh1
+ANX         NO
+D(calc)     9.67
+Formula Wt  156.9245
+Title       Lattice parameter change of Fe Rh alloys due to 
+            antiferromagnetic-ferromagnetic transformations
+Author(s)   Zsoldos, L.
+Reference   Physica Status Solidi
+            (1967), 20, K25-K28
+            Golden Book of Phase Transitions, Wroclaw
+            (2002), 1, 1-123
+Unit Cell   2.9978 2.9978 2.9978 90. 90. 90.
+Vol         26.94
+Z           1
+Space Group P m -3 m
+SG          PM-3M
+SG Number   221
+Cryst Sys   cubic
+Laue Class  m3-m
+Pearson     cP2
+Wyckoff     b a
+Symmetry      1            z, y, -x               
+              2            y, x, -z               
+              3            x, z, -y               
+              4            z, x, -y               
+              5            y, z, -x               
+              6            x, y, -z               
+              7            z, -y, x               
+              8            y, -x, z               
+              9            x, -z, y               
+             10            z, -x, y               
+             11            y, -z, x               
+             12            x, -y, z               
+             13            -z, y, x               
+             14            -y, x, z               
+             15            -x, z, y               
+             16            -z, x, y               
+             17            -y, z, x               
+             18            -x, y, z               
+             19            -z, -y, -x             
+             20            -y, -x, -z             
+             21            -x, -z, -y             
+             22            -z, -x, -y             
+             23            -y, -z, -x             
+             24            -x, -y, -z             
+             25            -z, -y, x              
+             26            -y, -x, z              
+             27            -x, -z, y              
+             28            -z, -x, y              
+             29            -y, -z, x              
+             30            -x, -y, z              
+             31            -z, y, -x              
+             32            -y, x, -z              
+             33            -x, z, -y              
+             34            -z, x, -y              
+             35            -y, z, -x              
+             36            -x, y, -z              
+             37            z, -y, -x              
+             38            y, -x, -z              
+             39            x, -z, -y              
+             40            z, -x, -y              
+             41            y, -z, -x              
+             42            x, -y, -z              
+             43            z, y, x                
+             44            y, x, z                
+             45            x, z, y                
+             46            z, x, y                
+             47            y, z, x                
+             48            x, y, z                
+Red Cell    P  2.997800 2.997800 2.997800 90.000000 90.000000 90.000000 26.94
+Comments    Cell at 20 K: 2.9856, at 60 K: 2.9868, at 100 K: 2.9969
+            Stable up to 373 K (2nd ref., Tomaszewski)
+Atom  #   OX   SITE      x           y           z           SOF      H        
+ Fe   1  +0    1  a  0           0           0              1.0        0      
+ Rh   1  +0    1  b  0.5         0.5         0.5            1.0        0      
+
+Std. Notes  Transformation Method: Tidy
+            Multiple transformations possible, first one selected
+Std. Cell   2.997800 2.997800 2.997800 90.000000 90.000000 90.000000 
+Std. Vol.   26.94
+Std. Z      1
+Std. SG     PM-3M
+Std. Pears. cP2
+Std. Wyck   b a
+Atom  #   OX   SITE      x           y           z           SOF      H
+ Fe   1  ++0.0 1  a  0.0000      0.0000      0.0000         1.0        0   
+ Rh   1  ++0.0 1  b  0.5000      0.5000      0.5000         1.0        0   
+*end for    ICSD # 108465

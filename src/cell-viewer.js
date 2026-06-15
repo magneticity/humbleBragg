@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { latticeVectors } from "./xrd.js";
+import { latticeVectors } from "./xrd.js?v=20260615-8";
 
 const EDGE_INDEXES = [[0, 1], [0, 2], [0, 3], [1, 4], [1, 5], [2, 4], [2, 6], [3, 5], [3, 6], [4, 7], [5, 7], [6, 7]];
 
@@ -39,6 +39,20 @@ export class CellViewer {
     this.resizeObserver.observe(this.container);
     this.resize();
     this.animate();
+  }
+
+  configure(options = {}) {
+    const nextView = options.view ?? this.view;
+    const wasLocked = !this.enableControls;
+    this.applyOrientation = options.applyOrientation ?? this.applyOrientation;
+    this.enableControls = options.enableControls ?? this.enableControls;
+    this.view = nextView;
+    this.controls.enabled = this.enableControls;
+    this.container.classList.toggle("locked-viewer", !this.enableControls);
+    if (this.enableControls && wasLocked) {
+      this.camera.position.copy(this.initialCameraPosition(10));
+      this.camera.lookAt(0, 0, 0);
+    }
   }
 
   update(state) {

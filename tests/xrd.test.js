@@ -1,16 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   atomicScatteringFactor,
   atomicFormFactor,
   dSpacing,
   energyKeVFromWavelength,
   expandAtoms,
+  crystalliteOrientationSamples,
+  lorentzPolarizationFactor,
   parseAtoms,
+  parseCif,
   prepareStructure,
+  simulateXrd,
   simulatePowderPattern,
   simulateSingleCrystalPattern,
-  simulateSingleCrystalThetaTwoThetaPattern,
+  textureScatteringDirection,
   twoThetaFromD
 } from "../src/xrd.js";
 
@@ -29,9 +34,89 @@ test("Bragg conversion returns expected 2theta for silicon 111 with Cu K alpha",
 
 test("atom parsing normalizes element symbols and rejects unsupported elements", () => {
   assert.equal(parseAtoms("si 0 0 0")[0].element, "Si");
+  assert.equal(parseAtoms("U 0 0 0")[0].element, "U");
   assert.equal(parseAtoms("Fe3+ 0 0 0")[0].charge, 3);
   assert.equal(parseAtoms("O2- 0 0 0")[0].charge, -2);
   assert.throws(() => parseAtoms("Xx 0 0 0"), /Unknown or unsupported element "Xx" on atom line 1/);
+  assert.throws(() => parseAtoms("Np 0 0 0"), /Unknown or unsupported element "Np" on atom line 1/);
+});
+
+test("CIF parsing imports cell, space group, atom sites, and B factors", () => {
+  const imported = parseCif(`
+data_si
+_cell_length_a 5.431(2)
+_cell_length_b 5.431
+_cell_length_c 5.431
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_space_group_name_H-M_alt 'F d -3 m'
+loop_
+  _atom_site_label
+  _atom_site_type_symbol
+  _atom_site_fract_x
+  _atom_site_fract_y
+  _atom_site_fract_z
+  _atom_site_B_iso_or_equiv
+  Si1 Si 0 0 0 0.42
+`);
+
+  assert.deepEqual(imported.cell, { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 });
+  assert.equal(imported.spaceGroup, "Fd-3m");
+  assert.equal(imported.structureMode, "asymmetric-unit");
+  assert.equal(imported.atomsText, "Si 0 0 0 B=0.42");
+});
+
+test("CIF parsing preserves multiple atom rows that use placeholder values", () => {
+  const imported = parseCif(readFileSync(new URL("../FeRh.cif", import.meta.url), "utf8"));
+
+  assert.equal(imported.atomsText, "Fe 0 0 0\nRh 0.5 0.5 0.5");
+});
+
+test("CIF parsing tolerates incomplete non-atom loops before cell tags", () => {
+  const imported = parseCif(readFileSync(new URL("../YIG.cif", import.meta.url), "utf8"));
+
+  assert.deepEqual(imported.cell, { a: 12.376, b: 12.376, c: 12.376, alpha: 90, beta: 90, gamma: 90 });
+  assert.equal(imported.structureMode, "asymmetric-unit");
+  assert.equal(imported.symmetryOperations.length, 96);
+  assert.equal(imported.atomsText.split("\n").length, 4);
+});
+
+test("CIF-provided symmetry operations expand YIG asymmetric sites to 160 atoms", () => {
+  const imported = parseCif(readFileSync(new URL("../YIG.cif", import.meta.url), "utf8"));
+  const atoms = parseAtoms(imported.atomsText);
+  const prepared = prepareStructure(atoms, {
+    structureMode: imported.structureMode,
+    spaceGroup: imported.spaceGroup,
+    symmetryOperations: imported.symmetryOperations
+  });
+
+  assert.equal(prepared.inputAtomCount, 4);
+  assert.equal(prepared.atoms.length, 160);
+});
+
+test("CIF parsing warns when the space group is unsupported", () => {
+  const imported = parseCif(`
+data_unknown
+_cell_length_a 4
+_cell_length_b 5
+_cell_length_c 6
+_cell_angle_alpha 90
+_cell_angle_beta 100
+_cell_angle_gamma 90
+_symmetry_space_group_name_H-M 'P -1'
+loop_
+  _atom_site_label
+  _atom_site_fract_x
+  _atom_site_fract_y
+  _atom_site_fract_z
+  C1 0.1 0.2 0.3
+`);
+
+  assert.equal(imported.spaceGroup, "P1");
+  assert.equal(imported.structureMode, "full-basis");
+  assert.equal(imported.warnings.length, 1);
+  assert.equal(imported.atomsText, "C 0.1 0.2 0.3");
 });
 
 test("beam energy is derived from wavelength", () => {
@@ -40,6 +125,229 @@ test("beam energy is derived from wavelength", () => {
 
 test("atomic form factor decreases with scattering angle", () => {
   assert.ok(atomicFormFactor("Si", 0) > atomicFormFactor("Si", 0.35));
+  assert.ok(atomicFormFactor("Au", 0) > 78);
+});
+
+test("Lorentz-polarization correction can be applied to powder intensities", () => {
+  const commonOptions = {
+    cell: { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 },
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    twoThetaMin: 10,
+    twoThetaMax: 90,
+    maxIndex: 8,
+    fwhm: 0.18
+  };
+  const uncorrected = simulatePowderPattern({ ...commonOptions, lorentzPolarization: false });
+  const corrected = simulatePowderPattern({ ...commonOptions, lorentzPolarization: true });
+
+  assert.ok(lorentzPolarizationFactor(30) > 0);
+  assert.deepEqual(
+    corrected.peaks.map((peak) => round(peak.twoTheta, 4)),
+    uncorrected.peaks.map((peak) => round(peak.twoTheta, 4))
+  );
+  assert.notEqual(round(corrected.peaks[0].intensity, 3), round(uncorrected.peaks[0].intensity, 3));
+});
+
+test("textured powder uses a deterministic many-crystallites orientation ensemble", () => {
+  const cell = { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 };
+  const orientation = { roll: 0, pitch: 0, yaw: 0, texture: 1, textureSpread: 6 };
+  const samples = crystalliteOrientationSamples(orientation);
+  assert.equal(samples.length, 49);
+  assert.equal(samples.every((sample) => sample.orientation.pitch === 0), true);
+  assert.equal(samples.every((sample) => Array.isArray(sample.orientation.matrix)), true);
+  assert.ok(samples.some((sample) => round(matrixMisorientationAngle(sample.orientation.matrix), 1) === 6));
+  assert.ok(samples.some((sample) => round(matrixMisorientationAngle(sample.orientation.matrix), 1) === 12));
+  assert.deepEqual(textureScatteringDirection(69, "theta-2theta"), [0, 0, 1]);
+  assert.ok(textureScatteringDirection(69, "omega-2theta")[0] < 0);
+  assert.notDeepEqual(
+    textureScatteringDirection(69, { scan: "omega-2theta", omega: 15 }).map((value) => round(value, 4)),
+    textureScatteringDirection(69, { scan: "omega-2theta", omega: 0 }).map((value) => round(value, 4))
+  );
+
+  const powder = simulateXrd({
+    mode: "powder",
+    scan: "theta-2theta",
+    cell,
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    twoThetaMin: 10,
+    twoThetaMax: 90,
+    maxIndex: 8,
+    fwhm: 0.18,
+    lorentzPolarization: false,
+    orientation
+  });
+  const textured = simulateXrd({
+    mode: "textured-powder",
+    cell,
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    twoThetaMin: 10,
+    twoThetaMax: 90,
+    maxIndex: 8,
+    fwhm: 0.18,
+    lorentzPolarization: false,
+    orientation,
+    scan: "theta-2theta"
+  });
+  const fixedIncident = simulateXrd({
+    mode: "textured-powder",
+    cell,
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    twoThetaMin: 10,
+    twoThetaMax: 90,
+    maxIndex: 8,
+    fwhm: 0.18,
+    rockingAcceptance: 12,
+    lorentzPolarization: false,
+    orientation,
+    scan: "omega-2theta"
+  });
+  const powder004 = powder.peaks.find((peak) => Math.abs(peak.h) === 0 && Math.abs(peak.k) === 0 && Math.abs(peak.l) === 4);
+  const textured004 = textured.peaks.find((peak) => Math.abs(peak.h) === 0 && Math.abs(peak.k) === 0 && Math.abs(peak.l) === 4);
+
+  assert.ok(textured004.relativeIntensity > powder004.relativeIntensity);
+  assert.ok(fixedIncident.peaks.length > 0);
+  assert.equal(fixedIncident.peaks.every((peak) => peak.component === "texture-weighted"), true);
+});
+
+test("textured in-plane scan changes as the mosaic spread broadens", () => {
+  const sharp = simulateXrd({
+    mode: "textured-powder",
+    scan: "phi-2theta-chi",
+    cell: { a: 4, b: 4, c: 4, alpha: 90, beta: 90, gamma: 90 },
+    atoms: parseAtoms("H 0 0 0"),
+    wavelength: 1,
+    twoThetaMin: 20,
+    twoThetaMax: 40,
+    maxIndex: 1,
+    fwhm: 0.18,
+    lorentzPolarization: false,
+    omega: 0,
+    theta: 0,
+    orientation: { roll: 0, pitch: 0, yaw: 0, texture: 1, textureSpread: 1 }
+  });
+  const broad = simulateXrd({
+    mode: "textured-powder",
+    scan: "phi-2theta-chi",
+    cell: { a: 4, b: 4, c: 4, alpha: 90, beta: 90, gamma: 90 },
+    atoms: parseAtoms("H 0 0 0"),
+    wavelength: 1,
+    twoThetaMin: 20,
+    twoThetaMax: 40,
+    maxIndex: 1,
+    fwhm: 0.18,
+    lorentzPolarization: false,
+    omega: 0,
+    theta: 0,
+    orientation: { roll: 0, pitch: 0, yaw: 0, texture: 1, textureSpread: 12 }
+  });
+
+  assert.notDeepEqual(
+    broad.peaks.map((peak) => round(peak.relativeIntensity, 3)),
+    sharp.peaks.map((peak) => round(peak.relativeIntensity, 3))
+  );
+});
+
+test("textured theta-2theta converges to powder at full mosaic spread", () => {
+  const common = {
+    cell: { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 },
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    twoThetaMin: 10,
+    twoThetaMax: 90,
+    maxIndex: 8,
+    fwhm: 0.18,
+    lorentzPolarization: false,
+    scan: "theta-2theta"
+  };
+  const powder = simulateXrd({
+    ...common,
+    mode: "powder",
+    orientation: { roll: 0, pitch: 0, yaw: 0, texture: 0, textureSpread: 180 }
+  });
+  const broadTexture = simulateXrd({
+    ...common,
+    mode: "textured-powder",
+    orientation: { roll: 37, pitch: -23, yaw: 91, texture: 1, textureSpread: 180 }
+  });
+
+  assert.deepEqual(
+    broadTexture.peaks.map((peak) => [round(peak.twoTheta, 4), round(peak.relativeIntensity, 4)]),
+    powder.peaks.map((peak) => [round(peak.twoTheta, 4), round(peak.relativeIntensity, 4)])
+  );
+});
+
+test("powder scan modes match textured powder with zero texture strength", () => {
+  const common = {
+    cell: { a: 4, b: 4, c: 4, alpha: 90, beta: 90, gamma: 90 },
+    atoms: parseAtoms("H 0 0 0"),
+    wavelength: 1,
+    twoThetaMin: -60,
+    twoThetaMax: 80,
+    maxIndex: 2,
+    fwhm: 0.18,
+    lorentzPolarization: false
+  };
+  for (const scan of ["theta-2theta", "omega-2theta", "phi-2theta-chi"]) {
+    const scanOptions = scan === "phi-2theta-chi" ? { omega: 0, theta: 0 } : {};
+    const powder = simulateXrd({
+      ...common,
+      ...scanOptions,
+      mode: "powder",
+      scan,
+      orientation: { roll: 0, pitch: 0, yaw: 0, texture: 0, textureSpread: 180 }
+    });
+    const zeroTexture = simulateXrd({
+      ...common,
+      ...scanOptions,
+      mode: "textured-powder",
+      scan,
+      orientation: { roll: 33, pitch: -21, yaw: 74, texture: 0, textureSpread: 1 }
+    });
+
+    assert.deepEqual(
+      zeroTexture.peaks.map((peak) => [round(peak.twoTheta, 4), round(peak.relativeIntensity, 4)]),
+      powder.peaks.map((peak) => [round(peak.twoTheta, 4), round(peak.relativeIntensity, 4)])
+    );
+  }
+});
+
+test("textured omega-2theta and in-plane scans converge to uniform ODF at full mosaic spread", () => {
+  const common = {
+    cell: { a: 4, b: 4, c: 4, alpha: 90, beta: 90, gamma: 90 },
+    atoms: parseAtoms("H 0 0 0"),
+    wavelength: 1,
+    twoThetaMin: -60,
+    twoThetaMax: 80,
+    maxIndex: 2,
+    fwhm: 0.18,
+    lorentzPolarization: false
+  };
+  for (const scan of ["omega-2theta", "phi-2theta-chi"]) {
+    const scanOptions = scan === "phi-2theta-chi" ? { omega: 0, theta: 0 } : {};
+    const powder = simulateXrd({
+      ...common,
+      ...scanOptions,
+      mode: "powder",
+      scan,
+      orientation: { roll: 0, pitch: 0, yaw: 0, texture: 0, textureSpread: 180 }
+    });
+    const broadTexture = simulateXrd({
+      ...common,
+      ...scanOptions,
+      mode: "textured-powder",
+      scan,
+      orientation: { roll: 33, pitch: -21, yaw: 74, texture: 1, textureSpread: 180 }
+    });
+
+    assert.deepEqual(
+      broadTexture.peaks.map((peak) => [round(peak.twoTheta, 4), round(peak.relativeIntensity, 4)]),
+      powder.peaks.map((peak) => [round(peak.twoTheta, 4), round(peak.relativeIntensity, 4)])
+    );
+  }
 });
 
 test("thermal and anomalous atom options affect scattering factors", () => {
@@ -120,7 +428,9 @@ test("single-crystal mode filters reflections by orientation", () => {
 });
 
 test("single-crystal theta-2theta mode finds Si 004 when c is aligned with lab z", () => {
-  const result = simulateSingleCrystalThetaTwoThetaPattern({
+  const result = simulateXrd({
+    mode: "single-crystal",
+    scan: "theta-2theta",
     cell: { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 },
     atoms: siliconAtoms(),
     wavelength: 1.5406,
@@ -138,8 +448,34 @@ test("single-crystal theta-2theta mode finds Si 004 when c is aligned with lab z
   assert.equal(round(si004.twoTheta, 2), 69.13);
 });
 
+test("single-crystal phi-2theta_chi scan solves detector angle and sample phi", () => {
+  const result = simulateXrd({
+    mode: "single-crystal",
+    scan: "phi-2theta-chi",
+    cell: { a: 4, b: 4, c: 4, alpha: 90, beta: 90, gamma: 90 },
+    atoms: parseAtoms("H 0 0 0"),
+    wavelength: 1,
+    twoThetaMin: 1,
+    twoThetaMax: 40,
+    maxIndex: 1,
+    fwhm: 0.18,
+    rockingAcceptance: 0.5,
+    omega: 0,
+    theta: 0,
+    orientation: { roll: 0, pitch: 0, yaw: 0 }
+  });
+
+  const peak = result.peaks.find((candidate) => Math.abs(candidate.h) === 0 && Math.abs(candidate.k) === 1 && Math.abs(candidate.l) === 0);
+  assert.ok(peak);
+  assert.equal(round(Math.abs(peak.twoTheta), 2), 28.72);
+  assert.equal(round(Math.abs(peak.detectorAzimuth), 2), 14.36);
+  assert.equal(Number.isFinite(peak.phi), true);
+});
+
 test("Fd-3m asymmetric Si input expands before single-crystal theta-2theta simulation", () => {
-  const result = simulateSingleCrystalThetaTwoThetaPattern({
+  const result = simulateXrd({
+    mode: "single-crystal",
+    scan: "theta-2theta",
     cell: { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 },
     atoms: expandAtoms(parseAtoms("Si 0 0 0"), { structureMode: "asymmetric-unit", spaceGroup: "Fd-3m" }),
     wavelength: 1.5406,
@@ -167,4 +503,10 @@ Si 0.25 0.75 0.75`);
 
 function round(value, digits = 6) {
   return Number(value.toFixed(digits));
+}
+
+function matrixMisorientationAngle(matrix) {
+  const trace = matrix[0][0] + matrix[1][1] + matrix[2][2];
+  const cosine = Math.min(1, Math.max(-1, (trace - 1) / 2));
+  return Math.acos(cosine) * 180 / Math.PI;
 }

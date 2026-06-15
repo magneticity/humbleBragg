@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const PORT = 4173;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test("3D unit-cell viewer mounts and renders nonblank WebGL pixels", async () => {
   const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
@@ -16,17 +19,27 @@ test("3D unit-cell viewer mounts and renders nonblank WebGL pixels", async () =>
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+      const errors = collectPageErrors(page);
       await page.goto(BASE_URL, { waitUntil: "networkidle" });
-      await page.locator("#orientation-viewer canvas").waitFor({ state: "visible" });
-      await page.locator("#inspect-viewer canvas").waitFor({ state: "visible" });
-      await assertCursor(page.locator("#orientation-viewer"), "default");
-      await assertCursor(page.locator("#inspect-viewer"), "grab");
+      await page.locator("#cell-viewer canvas").waitFor({ state: "visible" });
+      await page.locator("#geometry-viewer canvas").waitFor({ state: "visible" });
+      await assertCursor(page.locator("#cell-viewer"), "grab");
+      await page.locator('select[name="mode"]').selectOption("single-crystal");
+      await page.locator('select[name="scan"]').selectOption("theta-2theta");
+      await page.locator("#snap-cell-view").check();
+      await assertCursor(page.locator("#cell-viewer"), "default");
+      await page.locator("#snap-cell-view").uncheck();
+      await assertCursor(page.locator("#cell-viewer"), "grab");
       await page.waitForFunction(() => {
         const canvases = document.querySelectorAll(".cell-viewer canvas");
-        return canvases.length === 2 && [...canvases].every((canvas) => canvas.width > 0 && canvas.height > 0);
+        const geometryCanvas = document.querySelector("#geometry-viewer canvas");
+        return canvases.length === 1
+          && [...canvases].every((canvas) => canvas.width > 0 && canvas.height > 0)
+          && geometryCanvas?.width > 0
+          && geometryCanvas?.height > 0;
       });
       const rendered = await page.evaluate(() => {
-        const canvases = [...document.querySelectorAll(".cell-viewer canvas")];
+        const canvases = [document.querySelector("#cell-viewer canvas"), document.querySelector("#geometry-viewer canvas")];
         const results = canvases.map((canvas) => {
           const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
           if (!gl) return { ok: false, reason: "No WebGL context" };
@@ -52,6 +65,44 @@ test("3D unit-cell viewer mounts and renders nonblank WebGL pixels", async () =>
       });
 
       assert.equal(rendered.ok, true, JSON.stringify(rendered));
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    server.kill();
+  }
+});
+
+test("diffraction plot renders visible x-axis tick labels", async () => {
+  const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
+    stdio: "ignore"
+  });
+
+  try {
+    await waitForServer();
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+      const errors = collectPageErrors(page);
+      await page.goto(BASE_URL, { waitUntil: "networkidle" });
+      await page.locator("#pattern-canvas").waitFor({ state: "visible" });
+      const labelPixels = await page.evaluate(() => {
+        const canvas = document.querySelector("#pattern-canvas");
+        const ctx = canvas.getContext("2d");
+        const band = ctx.getImageData(60, canvas.height - 64, canvas.width - 100, 28).data;
+        let darkPixels = 0;
+        for (let i = 0; i < band.length; i += 4) {
+          const r = band[i];
+          const g = band[i + 1];
+          const b = band[i + 2];
+          if (r < 100 && g < 110 && b < 130) darkPixels += 1;
+        }
+        return darkPixels;
+      });
+
+      assert.ok(labelPixels > 80, `Expected visible dark tick-label pixels, found ${labelPixels}`);
+      assert.deepEqual(errors, []);
     } finally {
       await browser.close();
     }
@@ -70,15 +121,20 @@ test("orientation sliders and numeric inputs stay synchronized", async () => {
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+      const errors = collectPageErrors(page);
       await page.goto(BASE_URL, { waitUntil: "networkidle" });
+      await page.locator('select[name="mode"]').selectOption("single-crystal");
+      await page.locator('select[name="scan"]').selectOption("theta-2theta");
 
       const rollSlider = page.locator('[data-orientation-axis="roll"]');
       const rollNumber = page.locator('[data-orientation-value="roll"]');
+      await assertInputValue(rollNumber, "0");
       await rollSlider.fill("72");
       await assertInputValue(rollNumber, "72");
 
       await rollNumber.fill("-45");
       await assertInputValue(rollSlider, "-45");
+      assert.deepEqual(errors, []);
     } finally {
       await browser.close();
     }
@@ -86,6 +142,138 @@ test("orientation sliders and numeric inputs stay synchronized", async () => {
     server.kill();
   }
 });
+
+test("CIF import fills cell, structure mode, space group, and atoms", async () => {
+  const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
+    stdio: "ignore"
+  });
+
+  try {
+    await waitForServer();
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+      const errors = collectPageErrors(page);
+      await page.goto(BASE_URL, { waitUntil: "networkidle" });
+      await page.locator("#cif-input").setInputFiles(path.resolve(__dirname, "../fixtures/simple.cif"));
+      await page.waitForFunction(() => document.querySelector("#cif-status")?.textContent.includes("simple.cif: imported 3 atom site"));
+
+      await assertInputValue(page.locator('input[name="a"]'), "3.905");
+      await assertInputValue(page.locator('input[name="alpha"]'), "90");
+      assert.equal(await page.locator('select[name="structureMode"]').inputValue(), "asymmetric-unit");
+      assert.equal(await page.locator('select[name="spaceGroup"]').inputValue(), "Pm-3m");
+      assert.match(await page.locator('textarea[name="atoms"]').inputValue(), /Sr 0 0 0\nTi 0.5 0.5 0.5\nO 0.5 0.5 0/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    server.kill();
+  }
+});
+
+test("powder disables orientation controls while scan remains selectable", async () => {
+  const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
+    stdio: "ignore"
+  });
+
+  try {
+    await waitForServer();
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+      const errors = collectPageErrors(page);
+      await page.goto(BASE_URL, { waitUntil: "networkidle" });
+      await assertDisabled(page.locator("#crystal-orientation-fieldset"), true);
+      await assertDisabled(page.locator("#snap-cell-view"), true);
+      await assertDisabled(page.locator('select[name="scan"]'), false);
+      await assertDisabled(page.locator('input[name="rockingAcceptance"]'), true);
+      await assertDisabled(page.locator('input[name="omega"]'), true);
+      await assertDisabled(page.locator('input[name="theta"]'), true);
+      await assertDisabled(page.locator('input[name="texture"]'), true);
+      await assertDisabled(page.locator('input[name="textureSpread"]'), true);
+      await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Powder, theta-2theta: random crystallite orientation");
+      assert.equal(await page.locator("#texture-canvas").count(), 0);
+
+      await page.locator('select[name="mode"]').selectOption("textured-powder");
+      await assertDisabled(page.locator("#crystal-orientation-fieldset"), false);
+      await assertDisabled(page.locator("#snap-cell-view"), false);
+      await assertDisabled(page.locator('input[name="rockingAcceptance"]'), true);
+      await assertDisabled(page.locator('input[name="texture"]'), false);
+      await assertDisabled(page.locator('input[name="textureSpread"]'), false);
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Textured Powder Theta-2Theta");
+      await assertInputValue(page.locator('input[name="texture"]'), "65");
+      await assertInputValue(page.locator('input[name="textureSpread"]'), "12");
+      await page.locator('select[name="scan"]').selectOption("omega-2theta");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Textured Powder Omega-2Theta");
+      await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Textured powder, omega-2theta: omega 0 deg");
+
+      await page.locator('select[name="mode"]').selectOption("single-crystal");
+      await assertDisabled(page.locator("#crystal-orientation-fieldset"), false);
+      await assertDisabled(page.locator("#snap-cell-view"), false);
+      await assertDisabled(page.locator('select[name="scan"]'), false);
+      await assertDisabled(page.locator('input[name="rockingAcceptance"]'), false);
+      await assertDisabled(page.locator('input[name="omega"]'), false);
+      await assertDisabled(page.locator('input[name="theta"]'), true);
+      await assertDisabled(page.locator('input[name="texture"]'), true);
+      await assertDisabled(page.locator('input[name="textureSpread"]'), true);
+      await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Single crystal, omega-2theta: omega 0 deg");
+      await page.locator('select[name="scan"]').selectOption("phi-2theta-chi");
+      await page.locator('input[name="twoThetaMin"]').fill("58");
+      await page.locator('input[name="twoThetaMax"]').fill("58");
+      await assertDisabled(page.locator('input[name="omega"]'), false);
+      await assertDisabled(page.locator('input[name="theta"]'), false);
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Single-Crystal Phi-2Theta_chi");
+      await page.waitForFunction(() => document.querySelector("#peak-axis-header")?.textContent === "2theta_chi");
+      await page.waitForFunction(() => document.body.dataset.geometryDetectorAzimuth === "29");
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    server.kill();
+  }
+});
+
+test("in-plane geometry shows a ghost cell at the solved phi", async () => {
+  const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
+    stdio: "ignore"
+  });
+
+  try {
+    await waitForServer();
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+      const errors = collectPageErrors(page);
+      await page.goto(BASE_URL, { waitUntil: "networkidle" });
+      await page.locator('select[name="mode"]').selectOption("single-crystal");
+      await page.locator('select[name="scan"]').selectOption("phi-2theta-chi");
+      await page.locator('input[name="a"]').fill("4");
+      await page.locator('input[name="b"]').fill("4");
+      await page.locator('input[name="c"]').fill("4");
+      await page.locator('input[name="wavelength"]').fill("1");
+      await page.locator('textarea[name="atoms"]').fill("H 0 0 0");
+      await page.locator('input[name="twoThetaMin"]').fill("28");
+      await page.locator('input[name="twoThetaMax"]').fill("29");
+      await page.waitForTimeout(600);
+      const state = await page.evaluate(() => ({
+        peakCount: document.querySelector("#peak-count")?.textContent,
+        ghostPhi: document.body.dataset.geometryGhostPhi,
+        rows: [...document.querySelectorAll("#peaks-body tr")].map((row) => row.textContent),
+        values: Object.fromEntries([...new FormData(document.querySelector("#setup-form")).entries()])
+      }));
+      assert.notEqual(state.peakCount, "0 peaks", JSON.stringify(state));
+      await page.waitForFunction(() => document.body.dataset.geometryGhostPhi !== "");
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    server.kill();
+  }
+});
+
 
 test("space-group expansion updates the visible atom count", async () => {
   const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
@@ -97,12 +285,14 @@ test("space-group expansion updates the visible atom count", async () => {
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+      const errors = collectPageErrors(page);
       await page.goto(BASE_URL, { waitUntil: "networkidle" });
       await page.locator('textarea[name="atoms"]').fill("Si 0 0 0");
       await page.locator('select[name="structureMode"]').selectOption("asymmetric-unit");
       await page.locator('select[name="spaceGroup"]').selectOption("Fd-3m");
       await page.waitForFunction(() => document.querySelector("#atoms-legend")?.textContent === "Atoms: Asymmetric Unit");
       await page.waitForFunction(() => document.querySelector("#expanded-atoms")?.textContent.startsWith("1 input -> 8 atoms"));
+      assert.deepEqual(errors, []);
     } finally {
       await browser.close();
     }
@@ -111,7 +301,7 @@ test("space-group expansion updates the visible atom count", async () => {
   }
 });
 
-test("theta-2theta geometry sketch uses pitch for sample tilt", async () => {
+test("3D geometry viewer receives the full sample orientation", async () => {
   const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
     stdio: "ignore"
   });
@@ -121,11 +311,15 @@ test("theta-2theta geometry sketch uses pitch for sample tilt", async () => {
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+      const errors = collectPageErrors(page);
       await page.goto(BASE_URL, { waitUntil: "networkidle" });
-      await page.locator('select[name="mode"]').selectOption("single-crystal-theta-2theta");
-      await page.locator('[data-orientation-value="yaw"]').fill("0");
+      await page.locator('select[name="mode"]').selectOption("single-crystal");
+      await page.locator('select[name="scan"]').selectOption("theta-2theta");
+      await page.locator('[data-orientation-value="roll"]').fill("12");
       await page.locator('[data-orientation-value="pitch"]').fill("37");
-      await page.waitForFunction(() => document.body.dataset.geometrySampleAngle === "37");
+      await page.locator('[data-orientation-value="yaw"]').fill("-24");
+      await page.waitForFunction(() => document.body.dataset.geometrySampleOrientation === "12,37,-24");
+      assert.deepEqual(errors, []);
     } finally {
       await browser.close();
     }
@@ -154,4 +348,17 @@ async function assertInputValue(locator, expected) {
 async function assertCursor(locator, expected) {
   const cursor = await locator.evaluate((element) => getComputedStyle(element).cursor);
   assert.equal(cursor, expected);
+}
+
+async function assertDisabled(locator, expected) {
+  assert.equal(await locator.evaluate((element) => element.disabled), expected);
+}
+
+function collectPageErrors(page) {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  return errors;
 }

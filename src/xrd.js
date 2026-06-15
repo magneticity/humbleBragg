@@ -1,67 +1,107 @@
+import { FORM_FACTOR_S_GRID, FORM_FACTOR_TABLE } from "./form-factor-data.js?v=20260612-1";
+
 const DEG_TO_RAD = Math.PI / 180;
 
-export const FORM_FACTOR_COEFFICIENTS = {
-  H: {
-    a: [0.489918, 0.262003, 0.196767, 0.049879],
-    b: [20.6593, 7.74039, 49.5519, 2.20159],
-    c: 0.001305
-  },
-  C: {
-    a: [2.31, 1.02, 1.5886, 0.865],
-    b: [20.8439, 10.2075, 0.5687, 51.6512],
-    c: 0.2156
-  },
-  N: {
-    a: [12.2126, 3.1322, 2.0125, 1.1663],
-    b: [0.0057, 9.8933, 28.9975, 0.5826],
-    c: -11.529
-  },
-  O: {
-    a: [3.0485, 2.2868, 1.5463, 0.867],
-    b: [13.2771, 5.7011, 0.3239, 32.9089],
-    c: 0.2508
-  },
-  Al: {
-    a: [6.4202, 1.9002, 1.5936, 1.9646],
-    b: [3.0387, 0.7426, 31.5472, 85.0886],
-    c: 1.1151
-  },
-  Si: {
-    a: [6.2915, 3.0353, 1.9891, 1.541],
-    b: [2.4386, 32.3337, 0.6785, 81.6937],
-    c: 1.1407
-  },
-  P: {
-    a: [6.4345, 4.1791, 1.78, 1.4908],
-    b: [1.9067, 27.157, 0.526, 68.1645],
-    c: 1.1149
-  },
-  S: {
-    a: [6.9053, 5.2034, 1.4379, 1.5863],
-    b: [1.4679, 22.2151, 0.2536, 56.172],
-    c: 0.8669
-  },
-  Fe: {
-    a: [11.7695, 7.3573, 3.5222, 2.3045],
-    b: [4.7611, 0.3072, 15.3535, 76.8805],
-    c: 1.0369
-  },
-  Cu: {
-    a: [13.338, 7.1676, 5.6158, 1.6735],
-    b: [3.5828, 0.247, 11.3966, 64.8126],
-    c: 1.191
-  },
-  Zn: {
-    a: [14.0743, 7.0318, 5.1652, 2.41],
-    b: [3.2655, 0.2333, 10.3163, 58.7097],
-    c: 1.3041
-  },
-  Ag: {
-    a: [19.2808, 16.6885, 4.8045, 1.0463],
-    b: [0.6446, 7.4726, 24.6605, 99.8156],
-    c: 5.179
+export const SUPPORTED_ELEMENTS = Object.freeze(Object.keys(FORM_FACTOR_TABLE));
+
+export function parseCif(text) {
+  const tokens = tokenizeCif(text);
+  const tags = new Map();
+  const loops = [];
+  for (let index = 0; index < tokens.length;) {
+    const token = tokens[index];
+    if (token.toLowerCase() === "loop_") {
+      index += 1;
+      const headers = [];
+      while (tokens[index]?.startsWith("_")) {
+        headers.push(tokens[index]);
+        index += 1;
+      }
+      const rows = [];
+      while (index < tokens.length && tokens[index].toLowerCase() !== "loop_" && !tokens[index].startsWith("_") && headers.length > 0) {
+        const row = [];
+        for (let column = 0; column < headers.length; column += 1) {
+          const value = tokens[index + column];
+          if (value === undefined || value.toLowerCase() === "loop_" || value.startsWith("_")) {
+            row.length = 0;
+            break;
+          }
+          row.push(value);
+        }
+        if (row.length < headers.length) break;
+        rows.push(row);
+        index += headers.length;
+      }
+      loops.push({ headers, rows });
+      continue;
+    }
+    if (token.startsWith("_")) {
+      tags.set(token.toLowerCase(), tokens[index + 1] ?? "");
+      index += 2;
+      continue;
+    }
+    index += 1;
   }
-};
+
+  const cell = {
+    a: cifNumber(requiredCifTag(tags, "_cell_length_a")),
+    b: cifNumber(requiredCifTag(tags, "_cell_length_b")),
+    c: cifNumber(requiredCifTag(tags, "_cell_length_c")),
+    alpha: cifNumber(requiredCifTag(tags, "_cell_angle_alpha")),
+    beta: cifNumber(requiredCifTag(tags, "_cell_angle_beta")),
+    gamma: cifNumber(requiredCifTag(tags, "_cell_angle_gamma"))
+  };
+  if (Object.values(cell).some((value) => !Number.isFinite(value))) {
+    throw new Error("CIF has invalid unit-cell parameters");
+  }
+
+  const rawSpaceGroup = tags.get("_space_group_name_h-m_alt")
+    ?? tags.get("_symmetry_space_group_name_h-m")
+    ?? tags.get("_space_group_it_number")
+    ?? "P1";
+  const spaceGroup = supportedSpaceGroupFromCif(rawSpaceGroup);
+  const customSymmetryOperations = symmetryOperationsFromCifLoops(loops);
+  const hasCustomSymmetry = customSymmetryOperations.length > 0;
+  const unsupportedSpaceGroup = spaceGroup === "P1" && supportedSpaceGroupFromCif(rawSpaceGroup, false) === null;
+  const atomLoop = loops.find((loop) => loop.headers.some((header) => header.toLowerCase() === "_atom_site_fract_x"));
+  if (!atomLoop) throw new Error("CIF does not contain an _atom_site fractional-coordinate loop");
+
+  const headerIndex = new Map(atomLoop.headers.map((header, index) => [header.toLowerCase(), index]));
+  const elementColumn = headerIndex.get("_atom_site_type_symbol") ?? headerIndex.get("_atom_site_label");
+  const xColumn = headerIndex.get("_atom_site_fract_x");
+  const yColumn = headerIndex.get("_atom_site_fract_y");
+  const zColumn = headerIndex.get("_atom_site_fract_z");
+  if ([elementColumn, xColumn, yColumn, zColumn].some((index) => index === undefined)) {
+    throw new Error("CIF atom loop must include element or label plus fractional x, y, z columns");
+  }
+  const bColumn = headerIndex.get("_atom_site_b_iso_or_equiv");
+
+  const atomLines = atomLoop.rows.map((row, rowIndex) => {
+    const element = elementFromCifAtom(row[elementColumn], rowIndex + 1);
+    const coords = [row[xColumn], row[yColumn], row[zColumn]].map(cifNumber);
+    if (coords.some((value) => !Number.isFinite(value))) {
+      throw new Error(`CIF atom row ${rowIndex + 1} has invalid fractional coordinates`);
+    }
+    const options = [];
+    if (bColumn !== undefined) {
+      const bIso = cifNumber(row[bColumn]);
+      if (Number.isFinite(bIso)) options.push(`B=${roundForInput(bIso)}`);
+    }
+    return [element, ...coords.map(roundForInput), ...options].join(" ");
+  });
+
+  return {
+    cell,
+    atomsText: atomLines.join("\n"),
+    structureMode: spaceGroup === "P1" && !hasCustomSymmetry ? "full-basis" : "asymmetric-unit",
+    spaceGroup,
+    symmetryOperations: hasCustomSymmetry ? customSymmetryOperations : null,
+    rawSpaceGroup: stripCifQuotes(String(rawSpaceGroup)),
+    warnings: unsupportedSpaceGroup && !hasCustomSymmetry
+      ? [`Unsupported CIF space group "${stripCifQuotes(String(rawSpaceGroup))}"; imported atom sites as P1.`]
+      : []
+  };
+}
 
 export function parseAtoms(text) {
   return text
@@ -74,7 +114,7 @@ export function parseAtoms(text) {
         throw new Error(`Atom line ${index + 1} should be: Element x y z [B=value] [fp=value] [fpp=value]`);
       }
       const { element, charge } = parseElementToken(rawElement);
-      if (!FORM_FACTOR_COEFFICIENTS[element]) {
+      if (!FORM_FACTOR_TABLE[element]) {
         throw new Error(`Unknown or unsupported element "${rawElement}" on atom line ${index + 1}`);
       }
       const position = [Number(x), Number(y), Number(z)];
@@ -96,7 +136,7 @@ export function expandAtoms(atoms, { structureMode = "full-basis", spaceGroup = 
   return prepareStructure(atoms, { structureMode, spaceGroup }).atoms;
 }
 
-export function prepareStructure(atoms, { structureMode = "full-basis", spaceGroup = "P1" } = {}) {
+export function prepareStructure(atoms, { structureMode = "full-basis", spaceGroup = "P1", symmetryOperations: customSymmetryOperations = null } = {}) {
   if (structureMode === "full-basis") {
     return {
       atoms,
@@ -105,7 +145,7 @@ export function prepareStructure(atoms, { structureMode = "full-basis", spaceGro
       duplicateAtomCount: 0
     };
   }
-  const operations = symmetryOperations(spaceGroup);
+  const operations = symmetryOperations(spaceGroup, customSymmetryOperations);
   const expanded = new Map();
   let generatedAtomCount = 0;
 
@@ -185,13 +225,19 @@ export function energyKeVFromWavelength(wavelength) {
 }
 
 export function atomicFormFactor(element, s) {
-  const coefficients = FORM_FACTOR_COEFFICIENTS[element];
-  if (!coefficients) {
+  const values = FORM_FACTOR_TABLE[element];
+  if (!values) {
     throw new Error(`Unknown or unsupported element "${element}"`);
   }
-  return coefficients.a.reduce((sum, coefficient, index) => {
-    return sum + coefficient * Math.exp(-coefficients.b[index] * s ** 2);
-  }, coefficients.c);
+  if (s <= FORM_FACTOR_S_GRID[0]) return values[0];
+  const lastIndex = FORM_FACTOR_S_GRID.length - 1;
+  if (s >= FORM_FACTOR_S_GRID[lastIndex]) return values[lastIndex];
+
+  const step = FORM_FACTOR_S_GRID[1] - FORM_FACTOR_S_GRID[0];
+  const lowerIndex = Math.floor((s - FORM_FACTOR_S_GRID[0]) / step);
+  const lowerS = FORM_FACTOR_S_GRID[lowerIndex];
+  const fraction = (s - lowerS) / step;
+  return values[lowerIndex] + fraction * (values[lowerIndex + 1] - values[lowerIndex]);
 }
 
 export function atomicScatteringFactor(atom, s) {
@@ -216,16 +262,571 @@ export function structureFactorMagnitude(atoms, h, k, l, cell) {
 }
 
 export function simulateXrd(options) {
-  if (options.mode === "single-crystal") {
+  const mode = normalizedMode(options.mode);
+  const scan = normalizedScan(options);
+  if (mode === "single-crystal" && scan === "omega-2theta") {
     return simulateSingleCrystalPattern(options);
   }
-  if (options.mode === "single-crystal-theta-2theta") {
+  if (mode === "single-crystal" && scan === "phi-2theta-chi") {
+    return simulateSingleCrystalInPlanePattern(options);
+  }
+  if (mode === "single-crystal" && scan === "theta-2theta") {
     return simulateSingleCrystalThetaTwoThetaPattern(options);
   }
-  return simulatePowderPattern(options);
+  if (mode === "textured-powder") {
+    return simulateTexturedPolycrystalPattern({ ...options, scan });
+  }
+  return simulatePowderScanPattern({ ...options, scan });
 }
 
-export function simulatePowderPattern({ cell, atoms, wavelength, twoThetaMin, twoThetaMax, maxIndex, fwhm }) {
+function simulatePowderScanPattern(options) {
+  const scan = normalizedScan(options);
+  if (scan === "theta-2theta") return simulatePowderPattern(options);
+  return simulateTexturedPolycrystalPattern({
+    ...options,
+    scan,
+    orientation: {
+      ...(options.orientation ?? {}),
+      texture: 0
+    }
+  });
+}
+
+export function simulateTexturedPolycrystalPattern(options) {
+  const {
+    twoThetaMin,
+    twoThetaMax,
+    fwhm,
+    orientation = {},
+    scan = "theta-2theta"
+  } = options;
+  const textureStrength = clamp(orientation.texture ?? 0, 0, 1);
+  if (scan === "theta-2theta") {
+    return simulateTexturedThetaTwoThetaPattern({ ...options, textureStrength });
+  }
+  if (scan === "omega-2theta") {
+    return simulateTexturedFixedIncidentPattern({ ...options, textureStrength });
+  }
+  if (scan === "phi-2theta-chi") {
+    return simulateTexturedInPlanePattern({ ...options, textureStrength });
+  }
+
+  const components = [];
+  const randomWeight = 1 - textureStrength;
+  if (randomWeight > 0) {
+    const randomSamples = randomOrientationSamples(orientation);
+    const randomScale = randomWeight / randomSamples.reduce((sum, sample) => sum + sample.weight, 0);
+    for (const sample of randomSamples) {
+      const result = simulateSingleCrystalliteForScan({
+        ...options,
+        scan,
+        orientation: sample.orientation
+      });
+      for (const peak of result.peaks) {
+        const intensity = peak.intensity * sample.weight * randomScale;
+        if (intensity < 1e-10) continue;
+        components.push({
+          ...peak,
+          intensity,
+          relativeIntensity: intensity,
+          component: "random-crystallite",
+          crystalliteWeight: sample.weight
+        });
+      }
+    }
+  }
+
+  const samples = crystalliteOrientationSamples(orientation);
+  const texturedWeight = textureStrength / samples.reduce((sum, sample) => sum + sample.weight, 0);
+  for (const sample of samples) {
+    const result = simulateSingleCrystalliteForScan({
+      ...options,
+      scan,
+      orientation: sample.orientation
+    });
+    for (const peak of result.peaks) {
+      const intensity = peak.intensity * sample.weight * texturedWeight;
+      if (intensity < 1e-10) continue;
+      components.push({
+        ...peak,
+        intensity,
+        relativeIntensity: intensity,
+        component: "crystallite",
+        crystalliteWeight: sample.weight
+      });
+    }
+  }
+
+  components.sort((a, b) => a.twoTheta - b.twoTheta || canonicalScore(a.h, a.k, a.l) - canonicalScore(b.h, b.k, b.l));
+  const maxIntensity = Math.max(...components.map((peak) => peak.intensity), 1);
+  for (const peak of components) {
+    peak.relativeIntensity = 100 * peak.intensity / maxIntensity;
+  }
+
+  return {
+    peaks: components,
+    profile: profileFromPeaks(components, twoThetaMin, twoThetaMax, fwhm)
+  };
+}
+
+function simulateTexturedThetaTwoThetaPattern({
+  cell,
+  atoms,
+  wavelength,
+  twoThetaMin,
+  twoThetaMax,
+  maxIndex,
+  fwhm,
+  lorentzPolarization,
+  orientation = {},
+  textureStrength
+}) {
+  const groups = new Map();
+  const [ar, br, cr] = reciprocalVectors(cell);
+
+  for (let h = -maxIndex; h <= maxIndex; h += 1) {
+    for (let k = -maxIndex; k <= maxIndex; k += 1) {
+      for (let l = -maxIndex; l <= maxIndex; l += 1) {
+        if (h === 0 && k === 0 && l === 0) continue;
+
+        const gCrystal = add(add(scale(ar, h), scale(br, k)), scale(cr, l));
+        const gLength = length(gCrystal);
+        const d = 1 / gLength;
+        const twoTheta = twoThetaFromD(d, wavelength);
+        if (twoTheta === null || twoTheta < twoThetaMin || twoTheta > twoThetaMax) continue;
+
+        const sf = structureFactorMagnitude(atoms, h, k, l, cell);
+        const baseIntensity = correctedIntensity(sf ** 2, twoTheta, { lorentzPolarization });
+        if (baseIntensity < 1e-8) continue;
+
+        const textureWeight = orientationDistributionWeight(scale(gCrystal, 1 / gLength), [0, 0, 1], orientation);
+        const orientationWeight = (1 - textureStrength) + textureStrength * textureWeight;
+        const intensity = baseIntensity * orientationWeight;
+        if (intensity < 1e-10) continue;
+
+        const key = twoTheta.toFixed(5);
+        const existing = groups.get(key);
+        if (existing) {
+          existing.intensity += intensity;
+          existing.relativeIntensity = existing.intensity;
+          existing.multiplicity += 1;
+          existing.textureWeight += textureWeight;
+          if (canonicalScore(h, k, l) < canonicalScore(existing.h, existing.k, existing.l)) {
+            existing.h = h;
+            existing.k = k;
+            existing.l = l;
+          }
+        } else {
+          groups.set(key, {
+            h,
+            k,
+            l,
+            d,
+            twoTheta,
+            intensity,
+            relativeIntensity: intensity,
+            multiplicity: 1,
+            component: "texture-weighted",
+            textureWeight
+          });
+        }
+      }
+    }
+  }
+
+  const peaks = [...groups.values()];
+  for (const peak of peaks) {
+    peak.textureWeight /= peak.multiplicity;
+  }
+  peaks.sort((a, b) => a.twoTheta - b.twoTheta);
+  const maxIntensity = Math.max(...peaks.map((peak) => peak.intensity), 1);
+  for (const peak of peaks) {
+    peak.relativeIntensity = 100 * peak.intensity / maxIntensity;
+  }
+
+  return {
+    peaks,
+    profile: profileFromPeaks(peaks, twoThetaMin, twoThetaMax, fwhm)
+  };
+}
+
+function simulateTexturedFixedIncidentPattern({
+  cell,
+  atoms,
+  wavelength,
+  twoThetaMin,
+  twoThetaMax,
+  maxIndex,
+  fwhm,
+  lorentzPolarization,
+  orientation = {},
+  textureStrength,
+  omega = 0
+}) {
+  const groups = new Map();
+  const [ar, br, cr] = reciprocalVectors(cell);
+
+  for (let h = -maxIndex; h <= maxIndex; h += 1) {
+    for (let k = -maxIndex; k <= maxIndex; k += 1) {
+      for (let l = -maxIndex; l <= maxIndex; l += 1) {
+        if (h === 0 && k === 0 && l === 0) continue;
+
+        const gCrystal = add(add(scale(ar, h), scale(br, k)), scale(cr, l));
+        const gLength = length(gCrystal);
+        const d = 1 / gLength;
+        const twoTheta = twoThetaFromD(d, wavelength);
+        if (twoTheta === null || twoTheta < twoThetaMin || twoTheta > twoThetaMax) continue;
+
+        const sf = structureFactorMagnitude(atoms, h, k, l, cell);
+        const baseIntensity = correctedIntensity(sf ** 2, twoTheta, { lorentzPolarization });
+        if (baseIntensity < 1e-8) continue;
+
+        const qDirection = omegaTwoThetaScatteringDirection(twoTheta, omega);
+        const textureWeight = orientationDistributionWeight(scale(gCrystal, 1 / gLength), qDirection, orientation);
+        const orientationWeight = (1 - textureStrength) + textureStrength * textureWeight;
+        const intensity = baseIntensity * orientationWeight;
+        if (intensity < 1e-10) continue;
+
+        addTextureWeightedPeak(groups, {
+          h,
+          k,
+          l,
+          d,
+          twoTheta,
+          intensity,
+          textureWeight,
+          detectorAzimuth: Math.atan2(qDirection[2], qDirection[1]) / DEG_TO_RAD
+        });
+      }
+    }
+  }
+
+  return texturedPatternFromGroups(groups, twoThetaMin, twoThetaMax, fwhm);
+}
+
+function simulateTexturedInPlanePattern({
+  cell,
+  atoms,
+  wavelength,
+  twoThetaMin,
+  twoThetaMax,
+  maxIndex,
+  fwhm,
+  lorentzPolarization,
+  orientation = {},
+  textureStrength,
+  omega = 0,
+  theta = 0
+}) {
+  const groups = new Map();
+  const [ar, br, cr] = reciprocalVectors(cell);
+  const omegaRad = omega * DEG_TO_RAD;
+  const thetaRad = theta * DEG_TO_RAD;
+  const incident = [Math.cos(omegaRad), 0, -Math.sin(omegaRad)];
+  const inPlaneDenominator = 2 * Math.cos(thetaRad) * Math.cos(omegaRad);
+  if (Math.abs(inPlaneDenominator) < 1e-10) {
+    return { peaks: [], profile: profileFromPeaks([], twoThetaMin, twoThetaMax, fwhm) };
+  }
+
+  for (let h = -maxIndex; h <= maxIndex; h += 1) {
+    for (let k = -maxIndex; k <= maxIndex; k += 1) {
+      for (let l = -maxIndex; l <= maxIndex; l += 1) {
+        if (h === 0 && k === 0 && l === 0) continue;
+
+        const gCrystal = add(add(scale(ar, h), scale(br, k)), scale(cr, l));
+        const gLength = length(gCrystal);
+        const d = 1 / gLength;
+        const targetCosChi = (
+          Math.cos(thetaRad) ** 2
+          + Math.cos(omegaRad) ** 2
+          + (Math.sin(thetaRad) + Math.sin(omegaRad)) ** 2
+          - (wavelength * gLength) ** 2
+        ) / inPlaneDenominator;
+        if (targetCosChi < -1 || targetCosChi > 1) continue;
+
+        for (const sign of [-1, 1]) {
+          const thetaChi = sign * Math.acos(clamp(targetCosChi, -1, 1)) / DEG_TO_RAD;
+          const twoThetaChi = 2 * thetaChi;
+          if (twoThetaChi < twoThetaMin || twoThetaChi > twoThetaMax) continue;
+
+          const chiRad = thetaChi * DEG_TO_RAD;
+          const outgoing = [
+            Math.cos(thetaRad) * Math.cos(chiRad),
+            Math.cos(thetaRad) * Math.sin(chiRad),
+            Math.sin(thetaRad)
+          ];
+          const q = scale(add(outgoing, scale(incident, -1)), 1 / wavelength);
+          const qLength = length(q);
+          if (qLength === 0) continue;
+
+          const scatteringTwoTheta = Math.acos(clamp(dot(incident, outgoing), -1, 1)) / DEG_TO_RAD;
+          const sf = structureFactorMagnitude(atoms, h, k, l, cell);
+          const baseIntensity = correctedIntensity(sf ** 2, scatteringTwoTheta, { lorentzPolarization });
+          if (baseIntensity < 1e-8) continue;
+
+          const qDirection = scale(q, 1 / qLength);
+          const textureWeight = orientationDistributionWeight(scale(gCrystal, 1 / gLength), qDirection, orientation);
+          const orientationWeight = (1 - textureStrength) + textureStrength * textureWeight;
+          const intensity = baseIntensity * orientationWeight;
+          if (intensity < 1e-10) continue;
+
+          addTextureWeightedPeak(groups, {
+            h,
+            k,
+            l,
+            d,
+            twoTheta: twoThetaChi,
+            intensity,
+            textureWeight,
+            detectorAzimuth: thetaChi,
+            scatteringTwoTheta
+          });
+        }
+      }
+    }
+  }
+
+  return texturedPatternFromGroups(groups, twoThetaMin, twoThetaMax, fwhm);
+}
+
+function addTextureWeightedPeak(groups, peak) {
+  const key = peak.twoTheta.toFixed(5);
+  const existing = groups.get(key);
+  if (existing) {
+    existing.intensity += peak.intensity;
+    existing.relativeIntensity = existing.intensity;
+    existing.multiplicity += 1;
+    existing.textureWeight += peak.textureWeight;
+    if (canonicalScore(peak.h, peak.k, peak.l) < canonicalScore(existing.h, existing.k, existing.l)) {
+      Object.assign(existing, {
+        h: peak.h,
+        k: peak.k,
+        l: peak.l,
+        d: peak.d,
+        detectorAzimuth: peak.detectorAzimuth,
+        scatteringTwoTheta: peak.scatteringTwoTheta
+      });
+    }
+    return;
+  }
+
+  groups.set(key, {
+    ...peak,
+    relativeIntensity: peak.intensity,
+    multiplicity: 1,
+    component: "texture-weighted"
+  });
+}
+
+function texturedPatternFromGroups(groups, twoThetaMin, twoThetaMax, fwhm) {
+  const peaks = [...groups.values()];
+  for (const peak of peaks) {
+    peak.textureWeight /= peak.multiplicity;
+  }
+  peaks.sort((a, b) => a.twoTheta - b.twoTheta);
+  const maxIntensity = Math.max(...peaks.map((peak) => peak.intensity), 1);
+  for (const peak of peaks) {
+    peak.relativeIntensity = 100 * peak.intensity / maxIntensity;
+  }
+
+  return {
+    peaks,
+    profile: profileFromPeaks(peaks, twoThetaMin, twoThetaMax, fwhm)
+  };
+}
+
+function simulateSingleCrystalliteForScan(options) {
+  if (options.scan === "omega-2theta") return simulateSingleCrystalPattern(options);
+  if (options.scan === "phi-2theta-chi") return simulateSingleCrystalInPlanePattern(options);
+  return simulateSingleCrystalThetaTwoThetaPattern(options);
+}
+
+export function crystalliteOrientationSamples(orientation = {}) {
+  const spread = Math.max(orientation.textureSpread ?? 0, 0);
+  const baseMatrix = orientationMatrix(orientation);
+  if (spread <= 1e-9) {
+    return [{ orientation: { ...orientation, matrix: baseMatrix }, weight: 1 }];
+  }
+
+  const samples = [{ orientation: { ...orientation, matrix: baseMatrix }, weight: 1 }];
+  const axes = sphericalSampleAxes();
+  const radii = [0.5, 1, 1.5, 2].map((multiple) => Math.min(multiple * spread, 179.9));
+  for (const angle of radii) {
+    const shellWeight = Math.exp(-0.5 * (angle / spread) ** 2);
+    for (const axis of axes) {
+      samples.push({
+        orientation: {
+          ...orientation,
+          matrix: multiplyMatrices(axisAngleMatrix(axis, angle), baseMatrix)
+        },
+        weight: shellWeight / axes.length
+      });
+    }
+  }
+  return samples;
+}
+
+function randomOrientationSamples(orientation = {}) {
+  const samples = [];
+  const pitchValues = [-60, 0, 60];
+  const yawValues = [0, 60, 120, 180, 240, 300];
+  for (const pitch of pitchValues) {
+    for (const yaw of yawValues) {
+      samples.push({
+        orientation: {
+          ...orientation,
+          matrix: orientationMatrix({ ...orientation, roll: 0, pitch, yaw })
+        },
+        weight: Math.cos(Math.abs(pitch) * DEG_TO_RAD) || 0.5
+      });
+    }
+  }
+  return samples;
+}
+
+function sphericalSampleAxes() {
+  const phi = (1 + Math.sqrt(5)) / 2;
+  return [
+    [0, 1, phi],
+    [0, -1, phi],
+    [0, 1, -phi],
+    [0, -1, -phi],
+    [1, phi, 0],
+    [-1, phi, 0],
+    [1, -phi, 0],
+    [-1, -phi, 0],
+    [phi, 0, 1],
+    [-phi, 0, 1],
+    [phi, 0, -1],
+    [-phi, 0, -1]
+  ].map((axis) => scale(axis, 1 / length(axis)));
+}
+
+function orientationMatrix(orientation = {}) {
+  const roll = (orientation.roll ?? 0) * DEG_TO_RAD;
+  const pitch = (orientation.pitch ?? 0) * DEG_TO_RAD;
+  const yaw = (orientation.yaw ?? 0) * DEG_TO_RAD;
+  const rollMatrix = [
+    [1, 0, 0],
+    [0, Math.cos(roll), -Math.sin(roll)],
+    [0, Math.sin(roll), Math.cos(roll)]
+  ];
+  const pitchMatrix = [
+    [Math.cos(pitch), 0, Math.sin(pitch)],
+    [0, 1, 0],
+    [-Math.sin(pitch), 0, Math.cos(pitch)]
+  ];
+  const yawMatrix = [
+    [Math.cos(yaw), -Math.sin(yaw), 0],
+    [Math.sin(yaw), Math.cos(yaw), 0],
+    [0, 0, 1]
+  ];
+  return multiplyMatrices(yawMatrix, multiplyMatrices(pitchMatrix, rollMatrix));
+}
+
+function axisAngleMatrix(axis, angleDegrees) {
+  const [x, y, z] = axis;
+  const angle = angleDegrees * DEG_TO_RAD;
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const t = 1 - c;
+  return [
+    [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+    [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+    [t * x * z - s * y, t * y * z + s * x, t * z * z + c]
+  ];
+}
+
+function multiplyMatrices(left, right) {
+  return left.map((row) => right[0].map((_, columnIndex) => {
+    return row.reduce((sum, value, rowIndex) => sum + value * right[rowIndex][columnIndex], 0);
+  }));
+}
+
+function multiplyMatrixVector(matrix, vector) {
+  return matrix.map((row) => dot(row, vector));
+}
+
+function orientationDistributionWeight(gCrystalDirection, qDirection, orientation = {}) {
+  const spread = Math.max(orientation.textureSpread ?? 0, 0);
+  if (spread >= 179.9) return 1;
+
+  const preferredMatrix = orientationMatrix(orientation);
+  const baseScatteringMatrix = rotationBetweenVectors(gCrystalDirection, qDirection);
+  const spinSamples = 36;
+  let weight = 0;
+  for (let index = 0; index < spinSamples; index += 1) {
+    const spin = 360 * index / spinSamples;
+    const candidateMatrix = multiplyMatrices(axisAngleMatrix(qDirection, spin), baseScatteringMatrix);
+    const misorientation = rotationAngle(multiplyMatrices(candidateMatrix, transposeMatrix(preferredMatrix)));
+    weight += boundedGaussianRotationWeight(misorientation, spread);
+  }
+  return weight / spinSamples;
+}
+
+function omegaTwoThetaScatteringDirection(twoTheta, omega = 0) {
+  const angle = twoTheta * DEG_TO_RAD;
+  const omegaRad = omega * DEG_TO_RAD;
+  const incident = [Math.cos(omegaRad), 0, -Math.sin(omegaRad)];
+  const outgoing = [
+    Math.cos(angle - omegaRad),
+    0,
+    Math.sin(angle - omegaRad)
+  ];
+  const q = add(outgoing, scale(incident, -1));
+  const qLength = length(q);
+  return qLength > 0 ? scale(q, 1 / qLength) : [0, 0, 1];
+}
+
+function rotationBetweenVectors(from, to) {
+  const fromUnit = scale(from, 1 / length(from));
+  const toUnit = scale(to, 1 / length(to));
+  const axis = cross(fromUnit, toUnit);
+  const axisLength = length(axis);
+  const cosine = clamp(dot(fromUnit, toUnit), -1, 1);
+  if (axisLength < 1e-10) {
+    if (cosine > 0) return identityMatrix();
+    return axisAngleMatrix(perpendicularAxis(fromUnit), 180);
+  }
+  return axisAngleMatrix(scale(axis, 1 / axisLength), Math.acos(cosine) / DEG_TO_RAD);
+}
+
+function perpendicularAxis(vector) {
+  const reference = Math.abs(vector[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  return scale(cross(vector, reference), 1 / length(cross(vector, reference)));
+}
+
+function rotationAngle(matrix) {
+  const trace = matrix[0][0] + matrix[1][1] + matrix[2][2];
+  return Math.acos(clamp((trace - 1) / 2, -1, 1)) / DEG_TO_RAD;
+}
+
+function boundedGaussianRotationWeight(angleDegrees, spreadDegrees) {
+  if (spreadDegrees <= 1e-9) return angleDegrees <= 1e-9 ? 1 : 0;
+  if (spreadDegrees >= 179.9) return 1;
+
+  const angle = angleDegrees * DEG_TO_RAD;
+  const sigma = spreadDegrees * DEG_TO_RAD;
+  const uniformLimit = Math.PI;
+  const inverseVariance = Math.max(0, 1 / sigma ** 2 - 1 / uniformLimit ** 2);
+  return Math.exp(-0.5 * angle ** 2 * inverseVariance);
+}
+
+function transposeMatrix(matrix) {
+  return matrix[0].map((_, columnIndex) => matrix.map((row) => row[columnIndex]));
+}
+
+export function simulatePowderPattern({
+  cell,
+  atoms,
+  wavelength,
+  twoThetaMin,
+  twoThetaMax,
+  maxIndex,
+  fwhm,
+  lorentzPolarization,
+  orientation
+}) {
   const groups = new Map();
 
   for (let h = -maxIndex; h <= maxIndex; h += 1) {
@@ -238,7 +839,7 @@ export function simulatePowderPattern({ cell, atoms, wavelength, twoThetaMin, tw
         if (twoTheta === null || twoTheta < twoThetaMin || twoTheta > twoThetaMax) continue;
 
         const sf = structureFactorMagnitude(atoms, h, k, l, cell);
-        const intensity = sf ** 2;
+        const intensity = correctedIntensity(sf ** 2, twoTheta, { lorentzPolarization });
         if (intensity < 1e-8) continue;
 
         const key = twoTheta.toFixed(5);
@@ -290,11 +891,14 @@ export function simulateSingleCrystalPattern({
   maxIndex,
   fwhm,
   orientation,
-  rockingAcceptance
+  rockingAcceptance,
+  lorentzPolarization,
+  omega = 0
 }) {
   const peaks = [];
   const [ar, br, cr] = reciprocalVectors(cell);
-  const incident = [1, 0, 0];
+  const omegaRad = omega * DEG_TO_RAD;
+  const incident = [Math.cos(omegaRad), 0, -Math.sin(omegaRad)];
   const acceptance = rockingAcceptance ?? 0.35;
 
   for (let h = -maxIndex; h <= maxIndex; h += 1) {
@@ -321,6 +925,7 @@ export function simulateSingleCrystalPattern({
         if (baseIntensity < 1e-8) continue;
 
         const acceptanceWeight = Math.exp(-0.5 * (angularError / Math.max(acceptance / 2.354820045, 0.001)) ** 2);
+        const intensity = correctedIntensity(baseIntensity * acceptanceWeight, twoTheta, { lorentzPolarization });
         const scattered = add(scale(incident, 1 / wavelength), gLab);
         peaks.push({
           h,
@@ -328,8 +933,8 @@ export function simulateSingleCrystalPattern({
           l,
           d,
           twoTheta,
-          intensity: baseIntensity * acceptanceWeight,
-          relativeIntensity: baseIntensity * acceptanceWeight,
+          intensity,
+          relativeIntensity: intensity,
           multiplicity: 1,
           angularError,
           detectorAzimuth: Math.atan2(scattered[2], scattered[1]) / DEG_TO_RAD
@@ -359,7 +964,8 @@ export function simulateSingleCrystalThetaTwoThetaPattern({
   maxIndex,
   fwhm,
   orientation,
-  rockingAcceptance
+  rockingAcceptance,
+  lorentzPolarization
 }) {
   const peaks = [];
   const [ar, br, cr] = reciprocalVectors(cell);
@@ -386,14 +992,15 @@ export function simulateSingleCrystalThetaTwoThetaPattern({
         if (baseIntensity < 1e-8) continue;
 
         const acceptanceWeight = Math.exp(-0.5 * (angularError / Math.max(acceptance / 2.354820045, 0.001)) ** 2);
+        const intensity = correctedIntensity(baseIntensity * acceptanceWeight, twoTheta, { lorentzPolarization });
         peaks.push({
           h,
           k,
           l,
           d,
           twoTheta,
-          intensity: baseIntensity * acceptanceWeight,
-          relativeIntensity: baseIntensity * acceptanceWeight,
+          intensity,
+          relativeIntensity: intensity,
           multiplicity: 1,
           angularError,
           detectorAzimuth: 0
@@ -414,8 +1021,109 @@ export function simulateSingleCrystalThetaTwoThetaPattern({
   };
 }
 
+export function simulateSingleCrystalInPlanePattern({
+  cell,
+  atoms,
+  wavelength,
+  twoThetaMin,
+  twoThetaMax,
+  maxIndex,
+  fwhm,
+  orientation,
+  rockingAcceptance,
+  omega = 0,
+  theta = 0,
+  lorentzPolarization
+}) {
+  const peaks = [];
+  const [ar, br, cr] = reciprocalVectors(cell);
+  const acceptance = rockingAcceptance ?? 0.35;
+  const omegaRad = omega * DEG_TO_RAD;
+  const thetaRad = theta * DEG_TO_RAD;
+  const incident = [Math.cos(omegaRad), 0, -Math.sin(omegaRad)];
+  const inPlaneDenominator = 2 * Math.cos(thetaRad) * Math.cos(omegaRad);
+  if (Math.abs(inPlaneDenominator) < 1e-10) {
+    return { peaks, profile: profileFromPeaks(peaks, twoThetaMin, twoThetaMax, fwhm) };
+  }
+
+  for (let h = -maxIndex; h <= maxIndex; h += 1) {
+    for (let k = -maxIndex; k <= maxIndex; k += 1) {
+      for (let l = -maxIndex; l <= maxIndex; l += 1) {
+        if (h === 0 && k === 0 && l === 0) continue;
+
+        const gCrystal = add(add(scale(ar, h), scale(br, k)), scale(cr, l));
+        const gLabAtPhiZero = rotateVector(gCrystal, orientation);
+        const gLength = length(gLabAtPhiZero);
+        const d = 1 / gLength;
+        const gInPlaneLength = Math.hypot(gLabAtPhiZero[0], gLabAtPhiZero[1]);
+        const targetCosChi = (
+          Math.cos(thetaRad) ** 2
+          + Math.cos(omegaRad) ** 2
+          - (wavelength * gInPlaneLength) ** 2
+        ) / inPlaneDenominator;
+        if (targetCosChi < -1 || targetCosChi > 1) continue;
+
+        for (const sign of [-1, 1]) {
+          const thetaChi = sign * Math.acos(clamp(targetCosChi, -1, 1)) / DEG_TO_RAD;
+          const twoThetaChi = 2 * thetaChi;
+          if (twoThetaChi < twoThetaMin || twoThetaChi > twoThetaMax) continue;
+
+          const chiRad = thetaChi * DEG_TO_RAD;
+          const outgoing = [
+            Math.cos(thetaRad) * Math.cos(chiRad),
+            Math.cos(thetaRad) * Math.sin(chiRad),
+            Math.sin(thetaRad)
+          ];
+          const q = scale(add(outgoing, scale(incident, -1)), 1 / wavelength);
+          const qLength = length(q);
+          if (qLength === 0) continue;
+
+          const phi = inPlaneRotationToMatch(gLabAtPhiZero, q);
+          const gLab = rotateAroundZ(gLabAtPhiZero, phi);
+          const vectorError = length(add(gLab, scale(q, -1)));
+          const tolerance = Math.max(qLength * Math.sin(Math.max(acceptance, 0.001) * DEG_TO_RAD), 1e-8);
+          if (vectorError > tolerance) continue;
+
+          const angularError = Math.acos(clamp(dot(scale(gLab, 1 / gLength), scale(q, 1 / qLength)), -1, 1)) / DEG_TO_RAD;
+          const sf = structureFactorMagnitude(atoms, h, k, l, cell);
+          const baseIntensity = sf ** 2;
+          if (baseIntensity < 1e-8) continue;
+
+          const scatteringTwoTheta = Math.acos(clamp(dot(incident, outgoing), -1, 1)) / DEG_TO_RAD;
+          const acceptanceWeight = Math.exp(-0.5 * (angularError / Math.max(acceptance / 2.354820045, 0.001)) ** 2);
+          const intensity = correctedIntensity(baseIntensity * acceptanceWeight, scatteringTwoTheta, { lorentzPolarization });
+          peaks.push({
+            h,
+            k,
+            l,
+            d,
+            twoTheta: twoThetaChi,
+            intensity,
+            relativeIntensity: intensity,
+            multiplicity: 1,
+            angularError,
+            detectorAzimuth: thetaChi,
+            phi,
+            scatteringTwoTheta
+          });
+        }
+      }
+    }
+  }
+
+  peaks.sort((a, b) => a.twoTheta - b.twoTheta || a.angularError - b.angularError);
+  const maxIntensity = Math.max(...peaks.map((peak) => peak.intensity), 1);
+  for (const peak of peaks) {
+    peak.relativeIntensity = 100 * peak.intensity / maxIntensity;
+  }
+
+  return {
+    peaks,
+    profile: profileFromPeaks(peaks, twoThetaMin, twoThetaMax, fwhm)
+  };
+}
+
 export function profileFromPeaks(peaks, min, max, fwhm, points = 1800) {
-  const sigma = fwhm / 2.354820045;
   const step = (max - min) / (points - 1);
   const profile = [];
   let maxY = 0;
@@ -424,6 +1132,7 @@ export function profileFromPeaks(peaks, min, max, fwhm, points = 1800) {
     const x = min + i * step;
     let y = 0;
     for (const peak of peaks) {
+      const sigma = (peak.fwhm ?? fwhm) / 2.354820045;
       const delta = x - peak.twoTheta;
       y += peak.relativeIntensity * Math.exp(-0.5 * (delta / sigma) ** 2);
     }
@@ -435,6 +1144,53 @@ export function profileFromPeaks(peaks, min, max, fwhm, points = 1800) {
     x: point.x,
     y: maxY > 0 ? 100 * point.y / maxY : 0
   }));
+}
+
+export function lorentzPolarizationFactor(twoTheta) {
+  const theta = (twoTheta * DEG_TO_RAD) / 2;
+  const sinTheta = Math.sin(theta);
+  const cosTheta = Math.cos(theta);
+  if (Math.abs(sinTheta) < 1e-8 || Math.abs(cosTheta) < 1e-8) return 0;
+  return (1 + Math.cos(2 * theta) ** 2) / (sinTheta ** 2 * cosTheta);
+}
+
+export function textureScatteringDirection(twoTheta, geometry = "theta-2theta") {
+  const scan = normalizedScan(typeof geometry === "string" ? { scan: geometry } : geometry);
+  if (scan === "omega-2theta") {
+    return omegaTwoThetaScatteringDirection(twoTheta, typeof geometry === "string" ? 0 : geometry.omega ?? 0);
+  }
+  if (scan === "phi-2theta-chi") {
+    const omega = ((typeof geometry === "string" ? 0 : geometry.omega) ?? 0) * DEG_TO_RAD;
+    const theta = ((typeof geometry === "string" ? 0 : geometry.theta) ?? 0) * DEG_TO_RAD;
+    const chi = (twoTheta * DEG_TO_RAD) / 2;
+    const incident = [Math.cos(omega), 0, -Math.sin(omega)];
+    const outgoing = [
+      Math.cos(theta) * Math.cos(chi),
+      Math.cos(theta) * Math.sin(chi),
+      Math.sin(theta)
+    ];
+    const q = add(outgoing, scale(incident, -1));
+    const qLength = length(q);
+    return qLength > 0 ? scale(q, 1 / qLength) : [0, 0, 1];
+  }
+  return [0, 0, 1];
+}
+
+function correctedIntensity(intensity, twoTheta, { lorentzPolarization } = {}) {
+  return lorentzPolarization ? intensity * lorentzPolarizationFactor(twoTheta) : intensity;
+}
+
+function normalizedMode(mode) {
+  if (mode === "single-crystal-theta-2theta") return "single-crystal";
+  return mode;
+}
+
+function normalizedScan(options) {
+  const scan = options.scan ?? options.textureGeometry;
+  if (scan === "fixed-incident") return "omega-2theta";
+  if (scan) return scan;
+  if (options.mode === "single-crystal") return "omega-2theta";
+  return "theta-2theta";
 }
 
 function canonicalScore(h, k, l) {
@@ -460,6 +1216,112 @@ function normalizeElementSymbol(symbol) {
   return symbol.slice(0, 1).toUpperCase() + symbol.slice(1).toLowerCase();
 }
 
+function tokenizeCif(text) {
+  const tokens = [];
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    let line = lines[lineIndex];
+    if (line.startsWith(";")) {
+      const block = [];
+      lineIndex += 1;
+      while (lineIndex < lines.length && !lines[lineIndex].startsWith(";")) {
+        block.push(lines[lineIndex]);
+        lineIndex += 1;
+      }
+      tokens.push(block.join("\n"));
+      continue;
+    }
+
+    let current = "";
+    let quote = null;
+    for (let index = 0; index < line.length; index += 1) {
+      const char = line[index];
+      if (!quote && char === "#") break;
+      if (quote) {
+        if (char === quote && (index === line.length - 1 || /\s/.test(line[index + 1]))) {
+          tokens.push(current);
+          current = "";
+          quote = null;
+        } else {
+          current += char;
+        }
+        continue;
+      }
+      if (char === "'" || char === "\"") {
+        if (current) {
+          tokens.push(current);
+          current = "";
+        }
+        quote = char;
+      } else if (/\s/.test(char)) {
+        if (current) {
+          tokens.push(current);
+          current = "";
+        }
+      } else {
+        current += char;
+      }
+    }
+    if (current) tokens.push(current);
+  }
+  return tokens.filter((token) => token !== "");
+}
+
+function requiredCifTag(tags, tag) {
+  const value = tags.get(tag.toLowerCase());
+  if (value === undefined) throw new Error(`CIF is missing required tag ${tag}`);
+  return value;
+}
+
+function cifNumber(value) {
+  if (value === undefined || value === null) return NaN;
+  const cleaned = stripCifQuotes(String(value)).replace(/\([^)]*\)$/, "");
+  return Number(cleaned);
+}
+
+function stripCifQuotes(value) {
+  return value.trim().replace(/^['"]|['"]$/g, "");
+}
+
+function supportedSpaceGroupFromCif(value, fallback = true) {
+  const normalized = stripCifQuotes(String(value))
+    .replace(/\s+/g, "")
+    .replace(/_/g, "")
+    .replace(/−/g, "-")
+    .toLowerCase();
+  const byNumber = {
+    "1": "P1",
+    "221": "Pm-3m",
+    "225": "Fm-3m",
+    "227": "Fd-3m"
+  };
+  const bySymbol = {
+    p1: "P1",
+    "pm-3m": "Pm-3m",
+    pm3m: "Pm-3m",
+    "fm-3m": "Fm-3m",
+    fm3m: "Fm-3m",
+    "fd-3m": "Fd-3m",
+    fd3m: "Fd-3m"
+  };
+  return byNumber[normalized] ?? bySymbol[normalized] ?? (fallback ? "P1" : null);
+}
+
+function elementFromCifAtom(value, rowNumber) {
+  const raw = stripCifQuotes(String(value));
+  const match = raw.match(/[A-Za-z]{1,2}/);
+  if (!match) throw new Error(`CIF atom row ${rowNumber} has no recognizable element`);
+  const element = normalizeElementSymbol(match[0]);
+  if (!FORM_FACTOR_TABLE[element]) {
+    throw new Error(`Unknown or unsupported element "${raw}" in CIF atom row ${rowNumber}`);
+  }
+  return element;
+}
+
+function roundForInput(value) {
+  return Number(value.toFixed(8)).toString();
+}
+
 function parseAtomOptions(options, lineNumber) {
   const parsed = {
     bIso: 0,
@@ -481,12 +1343,94 @@ function parseAtomOptions(options, lineNumber) {
   return parsed;
 }
 
-function symmetryOperations(spaceGroup) {
+function symmetryOperations(spaceGroup, customSymmetryOperations = null) {
+  if (Array.isArray(customSymmetryOperations) && customSymmetryOperations.length > 0) {
+    return customSymmetryOperations;
+  }
   if (spaceGroup === "P1") return [{ matrix: identityMatrix(), translation: [0, 0, 0] }];
   if (spaceGroup === "Pm-3m") return combineOperations(cubicPointOperations(), [[0, 0, 0]]);
   if (spaceGroup === "Fm-3m") return combineOperations(cubicPointOperations(), faceCenteredTranslations());
   if (spaceGroup === "Fd-3m") return combineOperations(cubicPointOperations(), diamondTranslations());
   throw new Error(`Unsupported space group "${spaceGroup}"`);
+}
+
+function symmetryOperationsFromCifLoops(loops) {
+  const loop = loops.find((candidate) => {
+    const normalizedHeaders = candidate.headers.map((header) => header.toLowerCase());
+    return normalizedHeaders.includes("_space_group_symop_operation_xyz")
+      || normalizedHeaders.includes("_symmetry_equiv_pos_as_xyz");
+  });
+  if (!loop) return [];
+
+  const headerIndex = new Map(loop.headers.map((header, index) => [header.toLowerCase(), index]));
+  const operationColumn = headerIndex.get("_space_group_symop_operation_xyz")
+    ?? headerIndex.get("_symmetry_equiv_pos_as_xyz");
+  if (operationColumn === undefined) return [];
+
+  return loop.rows
+    .map((row, rowIndex) => parseCifSymmetryOperation(row[operationColumn], rowIndex + 1))
+    .filter(Boolean);
+}
+
+function parseCifSymmetryOperation(rawOperation, rowNumber) {
+  const components = stripCifQuotes(String(rawOperation)).split(",").map((component) => component.trim());
+  if (components.length !== 3) {
+    throw new Error(`CIF symmetry row ${rowNumber} is invalid: "${rawOperation}"`);
+  }
+  const [xExpr, yExpr, zExpr] = components.map((component) => parseCifSymmetryExpression(component, rowNumber));
+  return {
+    matrix: [xExpr.coefficients, yExpr.coefficients, zExpr.coefficients],
+    translation: [xExpr.translation, yExpr.translation, zExpr.translation]
+  };
+}
+
+function parseCifSymmetryExpression(expression, rowNumber) {
+  const cleaned = expression.replace(/\s+/g, "");
+  const terms = cleaned.match(/[+-]?[^+-]+/g);
+  if (!terms || terms.length === 0) {
+    throw new Error(`CIF symmetry row ${rowNumber} contains an empty coordinate expression`);
+  }
+
+  const coefficients = [0, 0, 0];
+  let translation = 0;
+  for (const term of terms) {
+    const variable = term.match(/[xyz]/i);
+    if (variable) {
+      const axis = variable[0].toLowerCase();
+      const index = axis === "x" ? 0 : axis === "y" ? 1 : 2;
+      coefficients[index] += term.trim().startsWith("-") ? -1 : 1;
+      continue;
+    }
+    translation += parseCifFraction(term, rowNumber);
+  }
+
+  return {
+    coefficients,
+    translation: wrapFraction(translation)
+  };
+}
+
+function parseCifFraction(value, rowNumber) {
+  const cleaned = value.trim();
+  const sign = cleaned.startsWith("-") ? -1 : 1;
+  const unsigned = cleaned.startsWith("+") || cleaned.startsWith("-") ? cleaned.slice(1) : cleaned;
+  if (!unsigned) {
+    throw new Error(`CIF symmetry row ${rowNumber} contains an invalid translation term "${value}"`);
+  }
+  if (unsigned.includes("/")) {
+    const [numeratorText, denominatorText] = unsigned.split("/");
+    const numerator = Number(numeratorText);
+    const denominator = Number(denominatorText);
+    if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator === 0) {
+      throw new Error(`CIF symmetry row ${rowNumber} contains an invalid fraction "${value}"`);
+    }
+    return sign * (numerator / denominator);
+  }
+  const parsed = Number(unsigned);
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`CIF symmetry row ${rowNumber} contains an invalid translation term "${value}"`);
+  }
+  return sign * parsed;
 }
 
 function combineOperations(matrices, translations) {
@@ -579,6 +1523,8 @@ function roundedFraction(value) {
 }
 
 function rotateVector(point, orientation = {}) {
+  if (orientation.matrix) return multiplyMatrixVector(orientation.matrix, point);
+
   const roll = (orientation.roll ?? 0) * DEG_TO_RAD;
   const pitch = (orientation.pitch ?? 0) * DEG_TO_RAD;
   const yaw = (orientation.yaw ?? 0) * DEG_TO_RAD;
@@ -588,6 +1534,26 @@ function rotateVector(point, orientation = {}) {
   [x, z] = [x * Math.cos(pitch) + z * Math.sin(pitch), -x * Math.sin(pitch) + z * Math.cos(pitch)];
   [x, y] = [x * Math.cos(yaw) - y * Math.sin(yaw), x * Math.sin(yaw) + y * Math.cos(yaw)];
   return [x, y, z];
+}
+
+function rotateAroundZ(point, angleDegrees) {
+  const angle = angleDegrees * DEG_TO_RAD;
+  const [x, y, z] = point;
+  return [
+    x * Math.cos(angle) - y * Math.sin(angle),
+    x * Math.sin(angle) + y * Math.cos(angle),
+    z
+  ];
+}
+
+function inPlaneRotationToMatch(vector, target) {
+  const vectorAngle = Math.atan2(vector[1], vector[0]);
+  const targetAngle = Math.atan2(target[1], target[0]);
+  return wrapDegrees((targetAngle - vectorAngle) / DEG_TO_RAD);
+}
+
+function wrapDegrees(angle) {
+  return ((angle + 180) % 360 + 360) % 360 - 180;
 }
 
 function clamp(value, min, max) {

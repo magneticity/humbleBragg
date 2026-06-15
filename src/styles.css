@@ -104,6 +104,28 @@ fieldset {
   padding: 14px;
 }
 
+fieldset:disabled {
+  opacity: 0.55;
+}
+
+fieldset:disabled input,
+fieldset:disabled select,
+fieldset:disabled textarea {
+  cursor: not-allowed;
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled {
+  cursor: not-allowed;
+}
+
+fieldset:not(:disabled) label:has(input:disabled),
+fieldset:not(:disabled) label:has(select:disabled),
+fieldset:not(:disabled) label:has(textarea:disabled) {
+  opacity: 0.55;
+}
+
 legend {
   padding: 0 6px;
   color: var(--muted);
@@ -167,6 +189,14 @@ textarea {
   line-height: 1.35;
 }
 
+.calculation-summary {
+  grid-column: 1 / -1;
+}
+
+.calculation-summary output {
+  white-space: normal;
+}
+
 canvas {
   display: block;
   width: 100%;
@@ -181,6 +211,60 @@ canvas {
   background: #f6f4ef;
   cursor: grab;
   touch-action: none;
+}
+
+.cell-view-note {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  z-index: 3;
+  border-radius: 6px;
+  padding: 5px 8px;
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.inline-toggle,
+.checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  grid-auto-flow: column;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.inline-toggle input,
+.checkbox-row input {
+  width: auto;
+  accent-color: var(--accent);
+}
+
+.inline-toggle:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.geometry-viewer {
+  position: relative;
+  width: 100%;
+  height: 360px;
+  min-height: 300px;
+  background: #f7f8fb;
+  cursor: grab;
+  touch-action: none;
+}
+
+.geometry-viewer:active {
+  cursor: grabbing;
+}
+
+.geometry-viewer canvas {
+  width: 100%;
+  height: 100%;
 }
 
 .compact-viewer {

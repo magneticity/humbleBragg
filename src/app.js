@@ -1,29 +1,44 @@
-import { CellViewer } from "./cell-viewer.js";
-import { energyKeVFromWavelength, parseAtoms, prepareStructure, simulateXrd } from "./xrd.js";
+import { CellViewer } from "./cell-viewer.js?v=20260615-8";
+import { GeometryViewer } from "./geometry-viewer.js?v=20260615-8";
+import { energyKeVFromWavelength, parseAtoms, parseCif, prepareStructure, simulateXrd } from "./xrd.js?v=20260615-8";
 
 const form = document.querySelector("#setup-form");
 const simulateButton = document.querySelector("#simulate-button");
+const cifInput = document.querySelector("#cif-input");
+const cifStatus = document.querySelector("#cif-status");
+const cifSymmetrySummary = document.querySelector("#cif-symmetry-summary");
 const patternCanvas = document.querySelector("#pattern-canvas");
-const orientationViewer = new CellViewer(document.querySelector("#orientation-viewer"), {
-  enableControls: false,
-  view: "lab-front"
-});
-const inspectViewer = new CellViewer(document.querySelector("#inspect-viewer"), { applyOrientation: false });
-const geometryCanvas = document.querySelector("#geometry-canvas");
-const textureCanvas = document.querySelector("#texture-canvas");
+const cellViewer = new CellViewer(document.querySelector("#cell-viewer"), { applyOrientation: false });
+const geometryViewer = new GeometryViewer(document.querySelector("#geometry-viewer"));
 const peaksBody = document.querySelector("#peaks-body");
 const peakCount = document.querySelector("#peak-count");
 const orientationReadout = document.querySelector("#orientation-readout");
 const dataTitle = document.querySelector("#data-title");
+const scanMinLabel = document.querySelector("#scan-min-label");
+const scanMaxLabel = document.querySelector("#scan-max-label");
+const peakAxisHeader = document.querySelector("#peak-axis-header");
+const secondaryAngleHeader = document.querySelector("#secondary-angle-header");
 const geometryModeLabel = document.querySelector("#geometry-mode-label");
-const orientationViewLabel = document.querySelector("#orientation-view-label");
 const beamEnergy = document.querySelector("#beam-energy");
 const expandedAtoms = document.querySelector("#expanded-atoms");
 const atomsLegend = document.querySelector("#atoms-legend");
 const atomsModeNote = document.querySelector("#atoms-mode-note");
+const cellViewNote = document.querySelector("#cell-view-note");
+const snapCellView = document.querySelector("#snap-cell-view");
+const crystalOrientationFieldset = document.querySelector("#crystal-orientation-fieldset");
+const rockingAcceptanceInput = form.elements.rockingAcceptance;
+const omegaInput = form.elements.omega;
+const thetaInput = form.elements.theta;
+const textureStrengthInput = form.elements.texture;
+const textureSpreadInput = form.elements.textureSpread;
+const calculationSummary = document.querySelector("#calculation-summary");
+let importedCifSymmetryOperations = null;
+let importedCifRawSpaceGroup = null;
 
 simulateButton.addEventListener("click", update);
 form.addEventListener("input", handleFormInput);
+cifInput.addEventListener("change", handleCifInput);
+snapCellView.addEventListener("change", update);
 update();
 
 function readState() {
@@ -31,7 +46,8 @@ function readState() {
   const inputAtoms = parseAtoms(data.get("atoms"));
   const structure = prepareStructure(inputAtoms, {
     structureMode: data.get("structureMode"),
-    spaceGroup: data.get("spaceGroup")
+    spaceGroup: data.get("spaceGroup"),
+    symmetryOperations: importedCifSymmetryOperations
   });
   return {
     cell: {
@@ -47,17 +63,22 @@ function readState() {
     structureMode: data.get("structureMode"),
     spaceGroup: data.get("spaceGroup"),
     mode: data.get("mode"),
+    scan: data.get("scan"),
     wavelength: number(data, "wavelength"),
     twoThetaMin: number(data, "twoThetaMin"),
     twoThetaMax: number(data, "twoThetaMax"),
     fwhm: number(data, "fwhm"),
     maxIndex: number(data, "maxIndex"),
-    rockingAcceptance: number(data, "rockingAcceptance"),
+    rockingAcceptance: inputNumber("rockingAcceptance"),
+    omega: inputNumber("omega"),
+    theta: inputNumber("theta"),
+    lorentzPolarization: data.get("lorentzPolarization") === "on",
     orientation: {
-      roll: number(data, "roll"),
-      pitch: number(data, "pitch"),
-      yaw: number(data, "yaw"),
-      texture: number(data, "texture")
+      roll: inputNumber("roll"),
+      pitch: inputNumber("pitch"),
+      yaw: inputNumber("yaw"),
+      texture: inputNumber("texture") / 100,
+      textureSpread: inputNumber("textureSpread")
     }
   };
 }
@@ -66,22 +87,50 @@ function update() {
   try {
     const state = readState();
     const result = simulateXrd(state);
+    updateOrientationAvailability(state);
     drawPattern(patternCanvas, result.profile, result.peaks, state);
-    orientationViewer.update(orientationViewerState(state));
-    inspectViewer.update(state);
-    drawGeometry(geometryCanvas, state, result.peaks);
-    drawTexture(textureCanvas, state);
+    cellViewer.configure(cellViewerOptions());
+    cellViewer.update(cellViewerState(state));
+    geometryViewer.update(state, result.peaks);
     renderPeaks(result.peaks, state);
     peakCount.textContent = `${result.peaks.length} peaks`;
-    dataTitle.textContent = patternTitle(state.mode);
-    geometryModeLabel.textContent = geometryLabel(state.mode);
-    orientationViewLabel.textContent = isSingleCrystalMode(state.mode) ? "crystal orientation used by simulation" : "representative powder crystallite";
+    dataTitle.textContent = patternTitle(state);
+    geometryModeLabel.textContent = geometryLabel(state);
+    calculationSummary.textContent = calculationLabel(state);
+    updateScanText(state);
+    cellViewNote.textContent = snapCellView.checked
+      ? (state.mode === "powder" ? "Representative crystallite orientation" : "Preferred crystallite orientation")
+      : "Drag to inspect the full basis";
     beamEnergy.textContent = `${energyKeVFromWavelength(state.wavelength).toFixed(3)} keV`;
     updateStructureText(state);
+    updateCifSymmetryText(state);
     orientationReadout.textContent = `${state.orientation.roll} / ${state.orientation.pitch} / ${state.orientation.yaw}`;
   } catch (error) {
+    console.error(error);
     peakCount.textContent = error.message;
   }
+}
+
+function updateOrientationAvailability(state) {
+  const disabled = state.mode === "powder";
+  crystalOrientationFieldset.disabled = disabled;
+  snapCellView.disabled = disabled;
+  rockingAcceptanceInput.disabled = state.mode !== "single-crystal";
+  omegaInput.disabled = !["omega-2theta", "phi-2theta-chi"].includes(state.scan);
+  thetaInput.disabled = state.scan !== "phi-2theta-chi";
+  textureStrengthInput.disabled = state.mode !== "textured-powder";
+  textureSpreadInput.disabled = state.mode !== "textured-powder";
+  if (disabled && snapCellView.checked) {
+    snapCellView.checked = false;
+  }
+}
+
+function updateScanText(state) {
+  const label = state.scan === "phi-2theta-chi" ? "2theta_chi" : "2theta";
+  scanMinLabel.textContent = `${label} min`;
+  scanMaxLabel.textContent = `${label} max`;
+  peakAxisHeader.textContent = label;
+  secondaryAngleHeader.textContent = state.scan === "phi-2theta-chi" ? "Phi" : "Azim.";
 }
 
 function updateStructureText(state) {
@@ -98,8 +147,37 @@ function updateStructureText(state) {
 }
 
 function handleFormInput(event) {
+  if (event.target === form.elements.spaceGroup) {
+    importedCifSymmetryOperations = null;
+    importedCifRawSpaceGroup = null;
+  }
   syncOrientationInputs(event);
   update();
+}
+
+async function handleCifInput(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+
+  try {
+    const imported = parseCif(await file.text());
+    for (const [key, value] of Object.entries(imported.cell)) {
+      form.elements[key].value = String(value);
+    }
+    form.elements.atoms.value = imported.atomsText;
+    form.elements.structureMode.value = imported.structureMode;
+    form.elements.spaceGroup.value = imported.spaceGroup;
+    importedCifSymmetryOperations = imported.symmetryOperations;
+    importedCifRawSpaceGroup = imported.rawSpaceGroup;
+    cifStatus.textContent = imported.warnings.length > 0
+      ? `${file.name}: imported with warning - ${imported.warnings.join(" ")}`
+      : `${file.name}: imported ${imported.atomsText.split("\n").length} atom site(s), ${imported.rawSpaceGroup}`;
+    update();
+  } catch (error) {
+    cifStatus.textContent = `${file.name}: ${error.message}`;
+  } finally {
+    event.target.value = "";
+  }
 }
 
 function syncOrientationInputs(event) {
@@ -112,8 +190,20 @@ function syncOrientationInputs(event) {
   }
 }
 
-function orientationViewerState(state) {
-  if (isSingleCrystalMode(state.mode)) return state;
+function updateCifSymmetryText(state) {
+  if (importedCifRawSpaceGroup && importedCifSymmetryOperations?.length > 0) {
+    cifSymmetrySummary.textContent = `${importedCifRawSpaceGroup} from CIF (${importedCifSymmetryOperations.length} operators)`;
+    return;
+  }
+  if (importedCifRawSpaceGroup) {
+    cifSymmetrySummary.textContent = `${importedCifRawSpaceGroup} from CIF (using dropdown ${state.spaceGroup})`;
+    return;
+  }
+  cifSymmetrySummary.textContent = `Manual entry (${state.spaceGroup})`;
+}
+
+function cellViewerState(state) {
+  if (snapCellView.checked) return state;
   return {
     ...state,
     orientation: {
@@ -125,10 +215,17 @@ function orientationViewerState(state) {
   };
 }
 
+function cellViewerOptions() {
+  return snapCellView.checked
+    ? { applyOrientation: true, enableControls: false, view: "lab-front" }
+    : { applyOrientation: false, enableControls: true, view: "oblique" };
+}
+
 function drawPattern(canvas, profile, peaks, state) {
-  const ctx = canvas.getContext("2d");
-  const { width, height } = canvas;
-  const pad = { left: 70, right: 24, top: 26, bottom: 58 };
+  const ctx = resizeCanvasToDisplaySize(canvas);
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const pad = { left: 70, right: 24, top: 26, bottom: 70 };
   const plotWidth = width - pad.left - pad.right;
   const plotHeight = height - pad.top - pad.bottom;
 
@@ -143,8 +240,9 @@ function drawPattern(canvas, profile, peaks, state) {
     line(ctx, pad.left, y, width - pad.right, y);
   }
 
-  for (let i = 0; i <= 8; i += 1) {
-    const x = pad.left + (plotWidth * i) / 8;
+  const xTicks = axisTicks(state.twoThetaMin, state.twoThetaMax, 8);
+  for (const tick of xTicks) {
+    const x = pad.left + ((tick - state.twoThetaMin) / (state.twoThetaMax - state.twoThetaMin)) * plotWidth;
     line(ctx, x, pad.top, x, height - pad.bottom);
   }
 
@@ -167,9 +265,23 @@ function drawPattern(canvas, profile, peaks, state) {
     line(ctx, x, height - pad.bottom, x, y);
   });
 
+  ctx.strokeStyle = "#4c5668";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#202938";
+  ctx.font = "15px system-ui";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  for (const tick of xTicks) {
+    const x = pad.left + ((tick - state.twoThetaMin) / (state.twoThetaMax - state.twoThetaMin)) * plotWidth;
+    line(ctx, x, height - pad.bottom, x, height - pad.bottom + 6);
+    ctx.fillText(formatAxisTick(tick), x, height - pad.bottom + 10);
+  }
+
   ctx.fillStyle = "#4c5668";
   ctx.font = "20px system-ui";
-  ctx.fillText("2theta", pad.left + plotWidth / 2 - 28, height - 16);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(state.scan === "phi-2theta-chi" ? "2theta_chi" : "2theta", pad.left + plotWidth / 2 - 42, height - 12);
   ctx.save();
   ctx.translate(24, pad.top + plotHeight / 2 + 54);
   ctx.rotate(-Math.PI / 2);
@@ -177,154 +289,56 @@ function drawPattern(canvas, profile, peaks, state) {
   ctx.restore();
 }
 
-function drawGeometry(canvas, state, peaks) {
+function axisTicks(min, max, targetCount = 8) {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min === max) return [min];
+  const ascending = max > min;
+  const low = Math.min(min, max);
+  const high = Math.max(min, max);
+  const step = niceTickStep((high - low) / targetCount);
+  const ticks = [];
+  const first = Math.ceil(low / step) * step;
+  for (let tick = first; tick <= high + step * 0.5; tick += step) {
+    if (tick >= low - step * 0.5 && tick <= high + step * 0.5) {
+      ticks.push(roundAxisTick(tick));
+    }
+  }
+  return ascending ? ticks : ticks.reverse();
+}
+
+function niceTickStep(rawStep) {
+  const exponent = Math.floor(Math.log10(rawStep));
+  const fraction = rawStep / 10 ** exponent;
+  const niceFraction = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10;
+  return niceFraction * 10 ** exponent;
+}
+
+function roundAxisTick(value) {
+  return Math.abs(value) < 1e-10 ? 0 : Number(value.toFixed(10));
+}
+
+function formatAxisTick(value) {
+  return Math.abs(value) >= 10 || Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1);
+}
+
+function resizeCanvasToDisplaySize(canvas) {
   const ctx = canvas.getContext("2d");
-  const { width, height } = canvas;
-  const sample = { x: width * 0.48, y: height * 0.58 };
-  const representativePeak = peaks.find((peak) => peak.relativeIntensity > 20) ?? peaks[0];
-  const twoTheta = representativePeak?.twoTheta ?? 40;
-  const isThetaTwoTheta = state.mode === "single-crystal-theta-2theta";
-  const theta = twoTheta / 2;
-  const detectorAngle = isThetaTwoTheta ? -theta * Math.PI / 180 : -twoTheta * Math.PI / 180;
-  const detector = isThetaTwoTheta
-    ? {
-        x: sample.x + Math.cos(detectorAngle) * 245,
-        y: sample.y + Math.sin(detectorAngle) * 245
-      }
-    : {
-        x: sample.x + Math.cos(detectorAngle) * 245,
-        y: sample.y + Math.sin(detectorAngle) * 245
-      };
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const displayWidth = Math.max(1, Math.round(rect.width));
+  const displayHeight = Math.max(1, Math.round(rect.height));
+  const pixelWidth = Math.round(displayWidth * dpr);
+  const pixelHeight = Math.round(displayHeight * dpr);
 
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#f7f8fb";
-  ctx.fillRect(0, 0, width, height);
-  drawLabAxes(ctx, width - 150, height - 74, 52);
-
-  ctx.strokeStyle = "#c4ccd9";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(sample.x, sample.y, 245, -Math.PI, 0.15, false);
-  ctx.stroke();
-
-  if (isThetaTwoTheta) {
-    const incidentStart = {
-      x: sample.x - Math.cos(theta * Math.PI / 180) * 245,
-      y: sample.y - Math.sin(theta * Math.PI / 180) * 245
-    };
-    arrow(ctx, incidentStart.x, incidentStart.y, sample.x - 20, sample.y - 2, "#d45a3a");
-    arrow(ctx, sample.x + 20, sample.y - 2, detector.x, detector.y, "#2f5fa8");
-  } else {
-    arrow(ctx, 70, sample.y, sample.x - 28, sample.y, "#d45a3a");
-    arrow(ctx, sample.x + 32, sample.y, detector.x, detector.y, "#2f5fa8");
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
   }
-
-  ctx.save();
-  ctx.translate(sample.x, sample.y);
-  ctx.rotate(sampleSketchAngle(state) * Math.PI / 180);
-  ctx.fillStyle = "#263140";
-  ctx.fillRect(-62, -8, 124, 16);
-  ctx.restore();
-
-  ctx.beginPath();
-  ctx.fillStyle = "#2f5fa8";
-  ctx.arc(detector.x, detector.y, 18, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = "#263140";
-  ctx.font = "18px system-ui";
-  ctx.fillText(incidentBeamLabel(state.mode), 70, sample.y - 26);
-  ctx.fillText("sample", sample.x - 34, sample.y + 45);
-  ctx.fillText(`detector near ${twoTheta.toFixed(1)} deg`, detector.x - 86, detector.y - 28);
-  if (isThetaTwoTheta) {
-    ctx.fillText(`theta ${theta.toFixed(1)} deg`, sample.x - 24, sample.y - 64);
-  }
-}
-
-function sampleSketchAngle(state) {
-  const angle = sampleSketchAngleValue(state);
-  document.body.dataset.geometrySampleAngle = String(angle);
-  return angle;
-}
-
-function sampleSketchAngleValue(state) {
-  if (state.mode === "single-crystal-theta-2theta") {
-    return state.orientation.pitch;
-  }
-  return 0;
-}
-
-function drawLabAxes(ctx, x, y, size) {
-  ctx.save();
-  ctx.lineWidth = 3;
-  arrow(ctx, x, y, x + size, y, "#c84a31", 10);
-  arrow(ctx, x, y, x, y - size, "#2f5fa8", 10);
-  ctx.beginPath();
-  ctx.strokeStyle = "#2e766f";
-  ctx.fillStyle = "#2e766f";
-  ctx.arc(x, y, 10, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(x, y, 3.5, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = "#263140";
-  ctx.font = "bold 15px system-ui";
-  ctx.fillText("x", x + size + 10, y + 5);
-  ctx.fillText("z", x - 5, y - size - 12);
-  ctx.fillText("y", x + 15, y + 22);
-  ctx.font = "13px system-ui";
-  ctx.fillText("lab axes", x - 22, y + 42);
-  ctx.restore();
-}
-
-function drawTexture(canvas, state) {
-  const ctx = canvas.getContext("2d");
-  const { width, height } = canvas;
-  const center = { x: width * 0.5, y: height * 0.52 };
-  const radius = Math.min(width, height) * 0.33;
-  const sharpness = state.orientation.texture;
-
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#f6f4ef";
-  ctx.fillRect(0, 0, width, height);
-
-  ctx.strokeStyle = "#c4ccd9";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(center.x, center.y, radius, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(center.x, center.y, radius * 0.55, 0, Math.PI * 2);
-  ctx.stroke();
-  line(ctx, center.x - radius, center.y, center.x + radius, center.y);
-  line(ctx, center.x, center.y - radius, center.x, center.y + radius);
-
-  const spots = 54;
-  for (let i = 0; i < spots; i += 1) {
-    const angle = (i / spots) * Math.PI * 2;
-    const spread = 1 - sharpness;
-    const r = radius * (0.18 + spread * 0.68 * ((i * 37) % spots) / spots);
-    const x = center.x + Math.cos(angle) * r;
-    const y = center.y + Math.sin(angle) * r * 0.92;
-    ctx.beginPath();
-    ctx.fillStyle = `rgba(212, 90, 58, ${0.18 + sharpness * 0.62})`;
-    ctx.arc(x, y, 4 + sharpness * 5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  ctx.beginPath();
-  ctx.fillStyle = `rgba(46, 118, 111, ${0.18 + sharpness * 0.45})`;
-  ctx.arc(center.x, center.y, 14 + sharpness * 30, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = "#263140";
-  ctx.font = "18px system-ui";
-  ctx.fillText(`texture strength ${(sharpness * 100).toFixed(0)}%`, 28, 42);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return ctx;
 }
 
 function renderPeaks(peaks, state) {
-  const isSingleCrystal = isSingleCrystalMode(state.mode);
+  const isSingleCrystal = isSingleCrystalMode(state);
   peaksBody.innerHTML = peaks
     .slice(0, 18)
     .map((peak) => `
@@ -334,37 +348,66 @@ function renderPeaks(peaks, state) {
         <td>${peak.twoTheta.toFixed(3)}</td>
         <td>${peak.relativeIntensity.toFixed(1)}</td>
         <td class="single-crystal-only">${isSingleCrystal ? peak.angularError.toFixed(3) : ""}</td>
-        <td class="single-crystal-only">${isSingleCrystal ? peak.detectorAzimuth.toFixed(1) : ""}</td>
+        <td class="single-crystal-only">${isSingleCrystal ? secondaryAngleValue(peak, state) : ""}</td>
       </tr>
     `)
     .join("");
   document.body.dataset.mode = state.mode;
 }
 
-function isSingleCrystalMode(mode) {
-  return mode === "single-crystal" || mode === "single-crystal-theta-2theta";
+function isSingleCrystalMode(state) {
+  return state.mode === "single-crystal";
 }
 
-function patternTitle(mode) {
-  if (mode === "single-crystal") return "Fixed Single-Crystal Reflections";
-  if (mode === "single-crystal-theta-2theta") return "Single-Crystal Theta-2Theta";
-  return "Powder Pattern";
+function secondaryAngleValue(peak, state) {
+  if (state.scan === "phi-2theta-chi") return peak.phi?.toFixed(1) ?? "";
+  return peak.detectorAzimuth.toFixed(1);
 }
 
-function geometryLabel(mode) {
-  if (mode === "single-crystal") return "fixed beam plus oriented reciprocal lattice";
-  if (mode === "single-crystal-theta-2theta") return "symmetric scan in the x-z plane";
-  return "ideal powder 2theta scan";
+function patternTitle(state) {
+  const scanTitle = scanTitleText(state.scan);
+  if (state.mode === "single-crystal") return `Single-Crystal ${scanTitle}`;
+  if (state.mode === "textured-powder") return `Textured Powder ${scanTitle}`;
+  return `Powder ${scanTitle}`;
 }
 
-function incidentBeamLabel(mode) {
-  if (mode === "single-crystal") return "fixed incident beam";
-  if (mode === "powder") return "representative beam";
-  return "incident beam";
+function geometryLabel(state) {
+  if (state.mode === "single-crystal" && state.scan === "phi-2theta-chi") return "in-plane scan about lab z";
+  if (state.mode === "single-crystal" && state.scan === "omega-2theta") return "omega-set beam plus oriented reciprocal lattice";
+  if (state.mode === "single-crystal") return "symmetric single-crystal scan in the x-z plane";
+  if (state.mode === "textured-powder") return "powder rings weighted by preferred orientation";
+  if (state.scan === "omega-2theta") return "ideal powder omega-2theta scan";
+  if (state.scan === "phi-2theta-chi") return "ideal powder in-plane scan";
+  return "ideal powder theta-2theta scan";
+}
+
+function calculationLabel(state) {
+  const scan = state.scan === "omega-2theta" ? "omega-2theta" : state.scan === "phi-2theta-chi" ? "phi-2theta_chi" : "theta-2theta";
+  if (state.mode === "single-crystal" && state.scan === "phi-2theta-chi") return `Single crystal, ${scan}: omega ${state.omega} deg, theta ${state.theta} deg`;
+  if (state.scan === "omega-2theta") return `${modeLabel(state.mode)}, ${scan}: omega ${state.omega} deg`;
+  if (state.mode === "single-crystal") return `Single crystal, ${scan}: orientation plus rocking acceptance`;
+  if (state.mode === "textured-powder") return `Textured powder, ${scan}: Gaussian orientation distribution`;
+  return `Powder, ${scan}: random crystallite orientation`;
+}
+
+function scanTitleText(scan) {
+  if (scan === "omega-2theta") return "Omega-2Theta";
+  if (scan === "phi-2theta-chi") return "Phi-2Theta_chi";
+  return "Theta-2Theta";
+}
+
+function modeLabel(mode) {
+  if (mode === "textured-powder") return "Textured powder";
+  if (mode === "single-crystal") return "Single crystal";
+  return "Powder";
 }
 
 function number(data, key) {
   return Number(data.get(key));
+}
+
+function inputNumber(name) {
+  return Number(form.elements[name].value);
 }
 
 function clamp(value, min, max) {
@@ -376,18 +419,4 @@ function line(ctx, x1, y1, x2, y2) {
   ctx.moveTo(x1, y1);
   ctx.lineTo(x2, y2);
   ctx.stroke();
-}
-
-function arrow(ctx, x1, y1, x2, y2, color, headSize = 16) {
-  const angle = Math.atan2(y2 - y1, x2 - x1);
-  ctx.strokeStyle = color;
-  ctx.fillStyle = color;
-  ctx.lineWidth = 4;
-  line(ctx, x1, y1, x2, y2);
-  ctx.beginPath();
-  ctx.moveTo(x2, y2);
-  ctx.lineTo(x2 - headSize * Math.cos(angle - 0.45), y2 - headSize * Math.sin(angle - 0.45));
-  ctx.lineTo(x2 - headSize * Math.cos(angle + 0.45), y2 - headSize * Math.sin(angle + 0.45));
-  ctx.closePath();
-  ctx.fill();
 }

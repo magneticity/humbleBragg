@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>humbleBragg</title>
-    <link rel="stylesheet" href="src/styles.css">
+    <link rel="stylesheet" href="src/styles.css?v=20260615-8">
     <script type="importmap">
       {
         "imports": {
@@ -38,6 +38,11 @@
 
           <fieldset>
             <legend>Structure Definition</legend>
+            <label class="calculation-summary">Import CIF
+              <input id="cif-input" type="file" accept=".cif,.mcif,.txt,chemical/x-cif">
+            </label>
+            <label class="calculation-summary">CIF status <output id="cif-status">No CIF loaded</output></label>
+            <label class="calculation-summary">CIF symmetry used <output id="cif-symmetry-summary">Manual entry (dropdown space group)</output></label>
             <label>Atom Input
               <select name="structureMode">
                 <option value="full-basis">Full basis</option>
@@ -58,7 +63,7 @@
           <fieldset>
             <legend id="atoms-legend">Atoms: Full Basis</legend>
             <p id="atoms-mode-note" class="field-note">Enter every atom in the full unit-cell basis. No symmetry expansion is applied.</p>
-            <p class="field-note">Format: Element x y z [B=value] [fp=value] [fpp=value]. Charged labels such as Fe3+ are accepted. Supported base elements: H, C, N, O, Al, Si, P, S, Fe, Cu, Zn, Ag.</p>
+            <p class="field-note">Format: Element x y z [B=value] [fp=value] [fpp=value]. Charged labels such as Fe3+ are accepted. Neutral-atom form factors are available for H through U.</p>
             <textarea name="atoms" rows="7" spellcheck="false">Si 0 0 0
 Si 0.25 0.25 0.25
 Si 0.5 0.5 0
@@ -74,40 +79,55 @@ Si 0.25 0.75 0.75</textarea>
             <label>Mode
               <select name="mode">
                 <option value="powder">Powder</option>
-                <option value="single-crystal-theta-2theta">Single crystal theta-2theta</option>
-                <option value="single-crystal">Single crystal fixed</option>
+                <option value="textured-powder">Textured powder</option>
+                <option value="single-crystal">Single crystal</option>
+              </select>
+            </label>
+            <label>Scan
+              <select name="scan">
+                <option value="theta-2theta">Theta-2theta</option>
+                <option value="omega-2theta">Omega-2theta</option>
+                <option value="phi-2theta-chi">Phi-2theta_chi</option>
               </select>
             </label>
             <label>Wavelength <input name="wavelength" type="number" min="0.01" step="0.0001" value="1.5406"></label>
             <label>Energy <output id="beam-energy">8.05 keV</output></label>
-            <label>2theta min <input name="twoThetaMin" type="number" min="0" max="179" step="0.1" value="10"></label>
-            <label>2theta max <input name="twoThetaMax" type="number" min="1" max="179" step="0.1" value="90"></label>
+            <label><span id="scan-min-label">2theta min</span> <input name="twoThetaMin" type="number" min="-179" max="179" step="0.1" value="10"></label>
+            <label><span id="scan-max-label">2theta max</span> <input name="twoThetaMax" type="number" min="-179" max="179" step="0.1" value="90"></label>
+            <label>Omega (deg) <input name="omega" type="number" min="-89" max="89" step="0.1" value="0"></label>
+            <label>Theta (deg) <input name="theta" type="number" min="-89" max="89" step="0.1" value="0"></label>
             <label>Peak width <input name="fwhm" type="number" min="0.02" step="0.01" value="0.18"></label>
             <label>Max hkl <input name="maxIndex" type="number" min="1" max="16" step="1" value="8"></label>
             <label>Rocking acceptance <input name="rockingAcceptance" type="number" min="0.01" max="10" step="0.01" value="0.35"></label>
+            <label>Corrections
+              <span class="checkbox-row"><input name="lorentzPolarization" type="checkbox" checked> Lorentz-polarization</span>
+            </label>
+            <label class="calculation-summary">Calculation <output id="calculation-summary">Powder theta-2theta</output></label>
           </fieldset>
 
-          <fieldset>
-            <legend>Orientation</legend>
+          <fieldset id="crystal-orientation-fieldset">
+            <legend>Crystal Orientation</legend>
+            <p class="field-note">Sets the single-crystal orientation, or the preferred crystallite alignment for textured powder. Disabled for ideal powder scans.</p>
             <label class="orientation-control">Roll
               <span class="slider-input-pair">
-                <input data-orientation-axis="roll" type="range" min="-180" max="180" step="1" value="16">
-                <input data-orientation-value="roll" name="roll" type="number" min="-180" max="180" step="1" value="16">
+                <input data-orientation-axis="roll" type="range" min="-180" max="180" step="1" value="0">
+                <input data-orientation-value="roll" name="roll" type="number" min="-180" max="180" step="1" value="0">
               </span>
             </label>
             <label class="orientation-control">Pitch
               <span class="slider-input-pair">
-                <input data-orientation-axis="pitch" type="range" min="-180" max="180" step="1" value="-20">
-                <input data-orientation-value="pitch" name="pitch" type="number" min="-180" max="180" step="1" value="-20">
+                <input data-orientation-axis="pitch" type="range" min="-180" max="180" step="1" value="0">
+                <input data-orientation-value="pitch" name="pitch" type="number" min="-180" max="180" step="1" value="0">
               </span>
             </label>
             <label class="orientation-control">Yaw
               <span class="slider-input-pair">
-                <input data-orientation-axis="yaw" type="range" min="-180" max="180" step="1" value="34">
-                <input data-orientation-value="yaw" name="yaw" type="number" min="-180" max="180" step="1" value="34">
+                <input data-orientation-axis="yaw" type="range" min="-180" max="180" step="1" value="0">
+                <input data-orientation-value="yaw" name="yaw" type="number" min="-180" max="180" step="1" value="0">
               </span>
             </label>
-            <label>Texture <input name="texture" type="range" min="0" max="1" step="0.01" value="0.25"></label>
+            <label>Texture strength (%) <input name="texture" type="range" min="0" max="100" step="1" value="65"></label>
+            <label>Mosaic spread (deg) <input name="textureSpread" type="number" min="0.1" max="90" step="0.1" value="12"></label>
           </fieldset>
         </form>
       </section>
@@ -127,10 +147,10 @@ Si 0.25 0.75 0.75</textarea>
               <tr>
                 <th>hkl</th>
                 <th>d</th>
-                <th>2theta</th>
+                <th id="peak-axis-header">2theta</th>
                 <th>Relative I</th>
                 <th class="single-crystal-only">Err</th>
-                <th class="single-crystal-only">Azim.</th>
+                <th id="secondary-angle-header" class="single-crystal-only">Azim.</th>
               </tr>
             </thead>
             <tbody id="peaks-body"></tbody>
@@ -142,54 +162,39 @@ Si 0.25 0.75 0.75</textarea>
         <div class="panel-header">
           <div>
             <p class="eyebrow">Structure view</p>
-            <h2 id="visual-title">Cell, Geometry, Texture</h2>
+            <h2 id="visual-title">Crystal Orientation and Geometry</h2>
           </div>
           <output id="orientation-readout">0 / 0 / 0</output>
         </div>
         <div class="visual-stack">
-          <div class="cell-viewer-pair">
-            <section class="visual-section">
-              <div class="visual-title-row">
-                <h3>Set Orientation</h3>
-                <span id="orientation-view-label">representative powder crystallite</span>
+          <section class="visual-section">
+            <div class="visual-title-row">
+              <h3>Inspect Cell</h3>
+              <label class="inline-toggle"><input id="snap-cell-view" type="checkbox"> Snap to crystal orientation</label>
+            </div>
+            <div id="cell-viewer" class="cell-viewer" role="img" aria-label="3D unit cell and atoms">
+              <div class="lab-axis-triad" aria-hidden="true">
+                <span class="axis-line axis-x"></span>
+                <span class="axis-line axis-z"></span>
+                <span class="axis-y"></span>
+                <span class="axis-label label-x">x</span>
+                <span class="axis-label label-y">y</span>
+                <span class="axis-label label-z">z</span>
               </div>
-              <div id="orientation-viewer" class="cell-viewer locked-viewer" role="img" aria-label="3D unit cell in the selected sample orientation">
-                <div class="lab-axis-triad" aria-hidden="true">
-                  <span class="axis-line axis-x"></span>
-                  <span class="axis-line axis-z"></span>
-                  <span class="axis-y"></span>
-                  <span class="axis-label label-x">x</span>
-                  <span class="axis-label label-y">y</span>
-                  <span class="axis-label label-z">z</span>
-                </div>
-              </div>
-            </section>
-            <section class="visual-section">
-              <div class="visual-title-row">
-                <h3>Inspect Cell</h3>
-                <span>drag to rotate</span>
-              </div>
-              <div id="inspect-viewer" class="cell-viewer compact-viewer" role="img" aria-label="Freely rotatable 3D unit cell and atoms"></div>
-            </section>
-          </div>
+              <output id="cell-view-note" class="cell-view-note">Drag to inspect the full basis</output>
+            </div>
+          </section>
           <section class="visual-section">
             <div class="visual-title-row">
               <h3>Scattering Geometry</h3>
               <span id="geometry-mode-label">ideal powder 2theta scan</span>
             </div>
-            <canvas id="geometry-canvas" width="820" height="310" aria-label="Incident beam, sample, and detector geometry"></canvas>
-          </section>
-          <section class="visual-section">
-            <div class="visual-title-row">
-              <h3>Texture</h3>
-              <span>orientation distribution placeholder</span>
-            </div>
-            <canvas id="texture-canvas" width="820" height="310" aria-label="Texture distribution sketch"></canvas>
+            <div id="geometry-viewer" class="geometry-viewer" role="img" aria-label="Interactive 3D scattering geometry"></div>
           </section>
         </div>
       </section>
     </main>
 
-    <script type="module" src="src/app.js"></script>
+    <script type="module" src="src/app.js?v=20260615-8"></script>
   </body>
 </html>
