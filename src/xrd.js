@@ -224,6 +224,61 @@ export function energyKeVFromWavelength(wavelength) {
   return 12.398419843320026 / wavelength;
 }
 
+export function beamDirectionsForScan({
+  scan = "theta-2theta",
+  twoTheta = 0,
+  omega = 0,
+  theta = 0
+} = {}) {
+  const normalized = normalizedScan({ scan });
+  if (normalized === "phi-2theta-chi") {
+    const omegaRad = omega * DEG_TO_RAD;
+    const thetaRad = theta * DEG_TO_RAD;
+    const thetaChiRad = (twoTheta * DEG_TO_RAD) / 2;
+    return {
+      incident: [Math.cos(omegaRad), 0, -Math.sin(omegaRad)],
+      outgoing: [
+        Math.cos(thetaRad) * Math.cos(thetaChiRad),
+        Math.cos(thetaRad) * Math.sin(thetaChiRad),
+        Math.sin(thetaRad)
+      ]
+    };
+  }
+
+  if (normalized === "omega-2theta") {
+    const omegaRad = omega * DEG_TO_RAD;
+    const twoThetaRad = twoTheta * DEG_TO_RAD;
+    return {
+      incident: [Math.cos(omegaRad), 0, -Math.sin(omegaRad)],
+      outgoing: [Math.cos(twoThetaRad - omegaRad), 0, Math.sin(twoThetaRad - omegaRad)]
+    };
+  }
+
+  const thetaRad = (twoTheta * DEG_TO_RAD) / 2;
+  return {
+    incident: [Math.cos(thetaRad), 0, -Math.sin(thetaRad)],
+    outgoing: [Math.cos(thetaRad), 0, Math.sin(thetaRad)]
+  };
+}
+
+export function momentumTransferForScan({
+  scan = "theta-2theta",
+  twoTheta = 0,
+  wavelength = 1,
+  omega = 0,
+  theta = 0
+} = {}) {
+  const { incident, outgoing } = beamDirectionsForScan({ scan, twoTheta, omega, theta });
+  const q = scale(add(outgoing, scale(incident, -1)), 1 / wavelength);
+  return {
+    qx: q[0],
+    qy: q[1],
+    qz: q[2],
+    qxy: Math.hypot(q[0], q[1]),
+    qMagnitude: length(q)
+  };
+}
+
 export function atomicFormFactor(element, s) {
   const values = FORM_FACTOR_TABLE[element];
   if (!values) {
@@ -277,6 +332,43 @@ export function simulateXrd(options) {
     return simulateTexturedPolycrystalPattern({ ...options, scan });
   }
   return simulatePowderScanPattern({ ...options, scan });
+}
+
+export function simulateReciprocalMap({ cell, atoms, maxIndex, orientation = null }) {
+  const points = [];
+  const [ar, br, cr] = reciprocalVectors(cell);
+
+  for (let h = -maxIndex; h <= maxIndex; h += 1) {
+    for (let k = -maxIndex; k <= maxIndex; k += 1) {
+      for (let l = -maxIndex; l <= maxIndex; l += 1) {
+        if (h === 0 && k === 0 && l === 0) continue;
+        const qCrystal = add(add(scale(ar, h), scale(br, k)), scale(cr, l));
+        const q = orientation ? rotateVector(qCrystal, orientation) : qCrystal;
+        const intensity = structureFactorMagnitude(atoms, h, k, l, cell) ** 2;
+        if (!Number.isFinite(intensity) || intensity < 1e-8) continue;
+        points.push({
+          h,
+          k,
+          l,
+          qx: q[0],
+          qy: q[1],
+          qz: q[2],
+          qxy: Math.hypot(q[0], q[1]),
+          qMagnitude: length(q),
+          intensity,
+          relativeIntensity: intensity
+        });
+      }
+    }
+  }
+
+  points.sort((a, b) => b.intensity - a.intensity || canonicalScore(a.h, a.k, a.l) - canonicalScore(b.h, b.k, b.l));
+  const maxIntensity = points.length > 0 ? Math.max(...points.map((point) => point.intensity)) : 1;
+  for (const point of points) {
+    point.relativeIntensity = 100 * point.intensity / maxIntensity;
+  }
+
+  return { points };
 }
 
 function simulatePowderScanPattern(options) {
@@ -641,7 +733,7 @@ function simulateSingleCrystalliteForScan(options) {
   return simulateSingleCrystalThetaTwoThetaPattern(options);
 }
 
-export function crystalliteOrientationSamples(orientation = {}) {
+export function crystalliteOrientationSamples(orientation = {}, { density = "simulation" } = {}) {
   const spread = Math.max(orientation.textureSpread ?? 0, 0);
   const baseMatrix = orientationMatrix(orientation);
   if (spread <= 1e-9) {
@@ -649,8 +741,10 @@ export function crystalliteOrientationSamples(orientation = {}) {
   }
 
   const samples = [{ orientation: { ...orientation, matrix: baseMatrix }, weight: 1 }];
-  const axes = sphericalSampleAxes();
-  const radii = [0.5, 1, 1.5, 2].map((multiple) => Math.min(multiple * spread, 179.9));
+  const axes = density === "display" ? sphericalDisplaySampleAxes() : sphericalSampleAxes();
+  const radii = density === "display"
+    ? [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5].map((multiple) => Math.min(multiple * spread, 179.9))
+    : [0.5, 1, 1.5, 2].map((multiple) => Math.min(multiple * spread, 179.9));
   for (const angle of radii) {
     const shellWeight = Math.exp(-0.5 * (angle / spread) ** 2);
     for (const axis of axes) {
@@ -666,7 +760,7 @@ export function crystalliteOrientationSamples(orientation = {}) {
   return samples;
 }
 
-function randomOrientationSamples(orientation = {}) {
+export function randomOrientationSamples(orientation = {}) {
   const samples = [];
   const pitchValues = [-60, 0, 60];
   const yawValues = [0, 60, 120, 180, 240, 300];
@@ -700,6 +794,18 @@ function sphericalSampleAxes() {
     [phi, 0, -1],
     [-phi, 0, -1]
   ].map((axis) => scale(axis, 1 / length(axis)));
+}
+
+function sphericalDisplaySampleAxes(count = 36) {
+  const axes = [];
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  for (let index = 0; index < count; index += 1) {
+    const y = 1 - (2 * index + 1) / count;
+    const radius = Math.sqrt(Math.max(0, 1 - y ** 2));
+    const theta = goldenAngle * index;
+    axes.push([Math.cos(theta) * radius, y, Math.sin(theta) * radius]);
+  }
+  return axes;
 }
 
 function orientationMatrix(orientation = {}) {
@@ -916,9 +1022,22 @@ export function simulateSingleCrystalPattern({
         const targetCosine = -wavelength * gLength / 2;
         if (targetCosine < -1 || targetCosine > 1) continue;
 
+        const q = momentumTransferForScan({
+          scan: "omega-2theta",
+          twoTheta,
+          wavelength,
+          omega
+        });
+        const qLab = [q.qx, q.qy, q.qz];
+        const qLength = q.qMagnitude;
+        if (qLength === 0) continue;
+
         const actualCosine = dot(scale(gLab, 1 / gLength), incident);
-        const angularError = Math.abs(Math.acos(clamp(actualCosine, -1, 1)) - Math.acos(clamp(targetCosine, -1, 1))) / DEG_TO_RAD;
-        if (angularError > acceptance) continue;
+        const braggError = Math.abs(Math.acos(clamp(actualCosine, -1, 1)) - Math.acos(clamp(targetCosine, -1, 1))) / DEG_TO_RAD;
+        const angularError = Math.acos(clamp(dot(scale(gLab, 1 / gLength), scale(qLab, 1 / qLength)), -1, 1)) / DEG_TO_RAD;
+        const tolerance = Math.max(qLength * Math.sin(Math.max(acceptance, 0.001) * DEG_TO_RAD), 1e-8);
+        const vectorError = length(add(gLab, scale(qLab, -1)));
+        if (braggError > acceptance || vectorError > tolerance) continue;
 
         const sf = structureFactorMagnitude(atoms, h, k, l, cell);
         const baseIntensity = sf ** 2;
@@ -926,7 +1045,6 @@ export function simulateSingleCrystalPattern({
 
         const acceptanceWeight = Math.exp(-0.5 * (angularError / Math.max(acceptance / 2.354820045, 0.001)) ** 2);
         const intensity = correctedIntensity(baseIntensity * acceptanceWeight, twoTheta, { lorentzPolarization });
-        const scattered = add(scale(incident, 1 / wavelength), gLab);
         peaks.push({
           h,
           k,
@@ -937,7 +1055,7 @@ export function simulateSingleCrystalPattern({
           relativeIntensity: intensity,
           multiplicity: 1,
           angularError,
-          detectorAzimuth: Math.atan2(scattered[2], scattered[1]) / DEG_TO_RAD
+          detectorAzimuth: 0
         });
       }
     }
@@ -1160,18 +1278,15 @@ export function textureScatteringDirection(twoTheta, geometry = "theta-2theta") 
     return omegaTwoThetaScatteringDirection(twoTheta, typeof geometry === "string" ? 0 : geometry.omega ?? 0);
   }
   if (scan === "phi-2theta-chi") {
-    const omega = ((typeof geometry === "string" ? 0 : geometry.omega) ?? 0) * DEG_TO_RAD;
-    const theta = ((typeof geometry === "string" ? 0 : geometry.theta) ?? 0) * DEG_TO_RAD;
-    const chi = (twoTheta * DEG_TO_RAD) / 2;
-    const incident = [Math.cos(omega), 0, -Math.sin(omega)];
-    const outgoing = [
-      Math.cos(theta) * Math.cos(chi),
-      Math.cos(theta) * Math.sin(chi),
-      Math.sin(theta)
-    ];
-    const q = add(outgoing, scale(incident, -1));
-    const qLength = length(q);
-    return qLength > 0 ? scale(q, 1 / qLength) : [0, 0, 1];
+    const q = momentumTransferForScan({
+      scan,
+      twoTheta,
+      wavelength: 1,
+      omega: typeof geometry === "string" ? 0 : geometry.omega ?? 0,
+      theta: typeof geometry === "string" ? 0 : geometry.theta ?? 0
+    });
+    const qVector = [q.qx, q.qy, q.qz];
+    return q.qMagnitude > 0 ? scale(qVector, 1 / q.qMagnitude) : [0, 0, 1];
   }
   return [0, 0, 1];
 }

@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>humbleBragg</title>
-    <link rel="stylesheet" href="src/styles.css?v=20260615-8">
+    <link rel="stylesheet" href="src/styles.css?v=20260615-20">
     <script type="importmap">
       {
         "imports": {
@@ -22,7 +22,6 @@
             <p class="eyebrow">humbleBragg</p>
             <h1 id="setup-title">XRD Setup</h1>
           </div>
-          <button id="simulate-button" class="primary-button" type="button">Simulate</button>
         </div>
 
         <form id="setup-form" class="form-grid">
@@ -88,6 +87,19 @@ Si 0.25 0.75 0.75</textarea>
                 <option value="theta-2theta">Theta-2theta</option>
                 <option value="omega-2theta">Omega-2theta</option>
                 <option value="phi-2theta-chi">Phi-2theta_chi</option>
+              </select>
+            </label>
+            <label>Plot View
+              <select name="plotView">
+                <option value="pattern">XRD pattern</option>
+                <option value="reciprocal-space-map">Reciprocal-space map</option>
+              </select>
+            </label>
+            <label>RSM Content
+              <select name="rsmContent">
+                <option value="full-lattice">Full lattice</option>
+                <option value="accessible-only">Accessible only</option>
+                <option value="both" selected>Both</option>
               </select>
             </label>
             <label>Wavelength <input name="wavelength" type="number" min="0.01" step="0.0001" value="1.5406"></label>
@@ -195,6 +207,6 @@ Si 0.25 0.75 0.75</textarea>
       </section>
     </main>
 
-    <script type="module" src="src/app.js?v=20260615-8"></script>
+    <script type="module" src="src/app.js?v=20260616-6"></script>
   </body>
 </html>

@@ -9,9 +9,11 @@ import {
   expandAtoms,
   crystalliteOrientationSamples,
   lorentzPolarizationFactor,
+  momentumTransferForScan,
   parseAtoms,
   parseCif,
   prepareStructure,
+  simulateReciprocalMap,
   simulateXrd,
   simulatePowderPattern,
   simulateSingleCrystalPattern,
@@ -121,6 +123,60 @@ loop_
 
 test("beam energy is derived from wavelength", () => {
   assert.equal(round(energyKeVFromWavelength(1.5406), 3), 8.048);
+});
+
+test("theta-2theta momentum transfer follows lab z", () => {
+  const q = momentumTransferForScan({
+    scan: "theta-2theta",
+    twoTheta: 60,
+    wavelength: 1
+  });
+
+  assert.equal(round(q.qx, 6), 0);
+  assert.equal(round(q.qy, 6), 0);
+  assert.equal(round(q.qz, 6), 1);
+});
+
+test("phi-2theta_chi momentum transfer uses omega, theta, and half detector azimuth", () => {
+  const q = momentumTransferForScan({
+    scan: "phi-2theta-chi",
+    twoTheta: 60,
+    wavelength: 1,
+    omega: 0,
+    theta: 0
+  });
+
+  assert.equal(round(q.qx, 6), round(Math.cos(Math.PI / 6) - 1, 6));
+  assert.equal(round(q.qy, 6), 0.5);
+  assert.equal(round(q.qz, 6), 0);
+});
+
+test("reciprocal-space map returns reciprocal-lattice reflections with normalized intensity", () => {
+  const map = simulateReciprocalMap({
+    cell: { a: 4, b: 4, c: 4, alpha: 90, beta: 90, gamma: 90 },
+    atoms: parseAtoms("H 0 0 0"),
+    maxIndex: 1
+  });
+
+  assert.ok(map.points.length > 0);
+  const h100 = map.points.find((point) => point.h === 1 && point.k === 0 && point.l === 0);
+  assert.ok(h100);
+  assert.equal(round(h100.qMagnitude, 6), round(1 / 4, 6));
+  assert.equal(Math.max(...map.points.map((point) => point.relativeIntensity)), 100);
+});
+
+test("reciprocal-space map can be rotated into the lab frame", () => {
+  const map = simulateReciprocalMap({
+    cell: { a: 4, b: 4, c: 4, alpha: 90, beta: 90, gamma: 90 },
+    atoms: parseAtoms("H 0 0 0"),
+    maxIndex: 1,
+    orientation: { roll: 0, pitch: 0, yaw: 90 }
+  });
+
+  const h100 = map.points.find((point) => point.h === 1 && point.k === 0 && point.l === 0);
+  assert.ok(h100);
+  assert.equal(round(h100.qx, 6), 0);
+  assert.equal(round(h100.qy, 6), round(1 / 4, 6));
 });
 
 test("atomic form factor decreases with scattering angle", () => {
@@ -407,6 +463,7 @@ Si 0.25 0.75 0.75`);
 });
 
 test("single-crystal mode filters reflections by orientation", () => {
+  const twoTheta100 = twoThetaFromD(4, 1);
   const result = simulateSingleCrystalPattern({
     cell: { a: 4, b: 4, c: 4, alpha: 90, beta: 90, gamma: 90 },
     atoms: parseAtoms("H 0 0 0"),
@@ -416,15 +473,43 @@ test("single-crystal mode filters reflections by orientation", () => {
     maxIndex: 2,
     fwhm: 0.18,
     rockingAcceptance: 0.5,
+    omega: 0,
     orientation: {
       roll: 0,
-      pitch: Math.acos(-0.125) * 180 / Math.PI,
+      pitch: -90 - twoTheta100 / 2,
       yaw: 0
     }
   });
 
   assert.equal(result.peaks.some((peak) => peak.h === 1 && peak.k === 0 && peak.l === 0), true);
   assert.equal(result.peaks.every((peak) => peak.angularError <= 0.5), true);
+});
+
+test("single-crystal omega-2theta only keeps reflections on the detector scan plane", () => {
+  const result = simulateSingleCrystalPattern({
+    cell: { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 },
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    twoThetaMin: 0,
+    twoThetaMax: 180,
+    maxIndex: 8,
+    fwhm: 0.18,
+    rockingAcceptance: 0.35,
+    lorentzPolarization: true,
+    omega: 20,
+    orientation: { roll: 0, pitch: 0, yaw: 0 }
+  });
+
+  assert.equal(result.peaks.some((peak) => Math.abs(peak.k) === 3 && Math.abs(peak.h) === 3 && Math.abs(peak.l) === 3), false);
+  for (const peak of result.peaks) {
+    const q = momentumTransferForScan({
+      scan: "omega-2theta",
+      twoTheta: peak.twoTheta,
+      wavelength: 1.5406,
+      omega: 20
+    });
+    assert.equal(Math.abs(q.qy) < 1e-10, true);
+  }
 });
 
 test("single-crystal theta-2theta mode finds Si 004 when c is aligned with lab z", () => {

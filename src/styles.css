@@ -481,6 +481,10 @@ body:not([data-mode="single-crystal"]) .single-crystal-only {
   display: none;
 }
 
+body[data-plot-view="reciprocal-space-map"] .table-wrap {
+  display: none;
+}
+
 @media (max-width: 1250px) {
   .app-shell {
     grid-template-columns: minmax(320px, 420px) minmax(520px, 1fr);

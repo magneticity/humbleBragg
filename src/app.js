@@ -1,9 +1,17 @@
-import { CellViewer } from "./cell-viewer.js?v=20260615-8";
-import { GeometryViewer } from "./geometry-viewer.js?v=20260615-8";
-import { energyKeVFromWavelength, parseAtoms, parseCif, prepareStructure, simulateXrd } from "./xrd.js?v=20260615-8";
+import { CellViewer } from "./cell-viewer.js?v=20260615-20";
+import { GeometryViewer } from "./geometry-viewer.js?v=20260615-20";
+import {
+  crystalliteOrientationSamples,
+  energyKeVFromWavelength,
+  momentumTransferForScan,
+  parseAtoms,
+  parseCif,
+  prepareStructure,
+  simulateReciprocalMap,
+  simulateXrd
+} from "./xrd.js?v=20260616-4";
 
 const form = document.querySelector("#setup-form");
-const simulateButton = document.querySelector("#simulate-button");
 const cifInput = document.querySelector("#cif-input");
 const cifStatus = document.querySelector("#cif-status");
 const cifSymmetrySummary = document.querySelector("#cif-symmetry-summary");
@@ -35,7 +43,6 @@ const calculationSummary = document.querySelector("#calculation-summary");
 let importedCifSymmetryOperations = null;
 let importedCifRawSpaceGroup = null;
 
-simulateButton.addEventListener("click", update);
 form.addEventListener("input", handleFormInput);
 cifInput.addEventListener("change", handleCifInput);
 snapCellView.addEventListener("change", update);
@@ -64,6 +71,8 @@ function readState() {
     spaceGroup: data.get("spaceGroup"),
     mode: data.get("mode"),
     scan: data.get("scan"),
+    plotView: data.get("plotView") ?? "pattern",
+    rsmContent: data.get("rsmContent") ?? "both",
     wavelength: number(data, "wavelength"),
     twoThetaMin: number(data, "twoThetaMin"),
     twoThetaMax: number(data, "twoThetaMax"),
@@ -87,13 +96,38 @@ function update() {
   try {
     const state = readState();
     const result = simulateXrd(state);
+    const reciprocalMap = state.plotView === "reciprocal-space-map"
+      ? reciprocalMapForState(state, result)
+      : null;
+    document.body.dataset.mode = state.mode;
+    document.body.dataset.plotView = state.plotView;
     updateOrientationAvailability(state);
-    drawPattern(patternCanvas, result.profile, result.peaks, state);
+    if (state.plotView === "reciprocal-space-map") {
+      drawReciprocalMap(patternCanvas, reciprocalMap, state);
+      const fullLabel = state.mode === "powder"
+        ? "powder rings"
+        : state.mode === "textured-powder" && state.scan === "phi-2theta-chi"
+          ? "textured lattice loci"
+        : state.mode === "textured-powder"
+            ? "textured lattice arcs"
+        : state.scan === "phi-2theta-chi"
+          ? "lattice loci"
+          : "lattice reflections";
+      const count = state.rsmContent === "both"
+        ? `${reciprocalMap.accessiblePoints.length} accessible / ${reciprocalMap.fullPoints.length} ${fullLabel}`
+        : state.rsmContent === "accessible-only"
+          ? `${reciprocalMap.accessiblePoints.length} accessible reflections`
+          : `${reciprocalMap.fullPoints.length} ${fullLabel}`;
+      peakCount.textContent = count;
+      peaksBody.innerHTML = "";
+    } else {
+      drawPattern(patternCanvas, result.profile, result.peaks, state);
+      renderPeaks(result.peaks, state);
+      peakCount.textContent = `${result.peaks.length} peaks`;
+    }
     cellViewer.configure(cellViewerOptions());
     cellViewer.update(cellViewerState(state));
     geometryViewer.update(state, result.peaks);
-    renderPeaks(result.peaks, state);
-    peakCount.textContent = `${result.peaks.length} peaks`;
     dataTitle.textContent = patternTitle(state);
     geometryModeLabel.textContent = geometryLabel(state);
     calculationSummary.textContent = calculationLabel(state);
@@ -289,6 +323,503 @@ function drawPattern(canvas, profile, peaks, state) {
   ctx.restore();
 }
 
+function drawReciprocalMap(canvas, reciprocalMap, state) {
+  const ctx = resizeCanvasToDisplaySize(canvas);
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const pad = { left: 70, right: 24, top: 26, bottom: 70 };
+  const plotWidth = width - pad.left - pad.right;
+  const plotHeight = height - pad.top - pad.bottom;
+  const axes = reciprocalAxesForState(state);
+  const { fullPoints, accessiblePoints } = reciprocalMap;
+  const points = pointsForRsmContent(state.rsmContent, fullPoints, accessiblePoints);
+  const overlay = qProbeOverlay(state);
+
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = "#f7f8fb";
+  ctx.fillRect(0, 0, width, height);
+
+  const extentPoints = [...points, ...overlayExtentPoints(overlay)];
+  const qExtent = Math.max(
+    0.25,
+    ...extentPoints.map((point) => Math.max(Math.abs(point[axes.xKey] ?? 0), Math.abs(point[axes.yKey] ?? 0)))
+  );
+  const qMin = -qExtent;
+  const qMax = qExtent;
+  const qToX = (q) => pad.left + ((q - qMin) / (qMax - qMin)) * plotWidth;
+  const qToY = (q) => pad.top + (1 - (q - qMin) / (qMax - qMin)) * plotHeight;
+
+  ctx.strokeStyle = "#d5dbe7";
+  ctx.lineWidth = 1;
+  const ticks = axisTicks(qMin, qMax, 8);
+  for (const tick of ticks) {
+    const x = qToX(tick);
+    const y = qToY(tick);
+    line(ctx, x, pad.top, x, height - pad.bottom);
+    line(ctx, pad.left, y, width - pad.right, y);
+  }
+
+  const xZero = qToX(0);
+  const yZero = qToY(0);
+  ctx.strokeStyle = "#6d7686";
+  ctx.lineWidth = 1.5;
+  line(ctx, xZero, pad.top, xZero, height - pad.bottom);
+  line(ctx, pad.left, yZero, width - pad.right, yZero);
+
+  drawQProbeOverlay(ctx, overlay, qToX, qToY, axes);
+
+  if (state.rsmContent === "both") {
+    drawRsmPoints(ctx, fullPoints, axes, qToX, qToY, "rgba(76, 86, 104, ALPHA)", 0.7, 3.2, 0.08, 0.35);
+    drawRsmPoints(ctx, accessiblePoints, axes, qToX, qToY, "rgba(212, 90, 58, ALPHA)", 1.6, 4.6, 0.25, 0.85);
+  } else if (state.rsmContent === "accessible-only") {
+    drawRsmPoints(ctx, accessiblePoints, axes, qToX, qToY, "rgba(212, 90, 58, ALPHA)", 1.6, 4.6, 0.25, 0.85);
+  } else {
+    drawRsmPoints(ctx, fullPoints, axes, qToX, qToY, "rgba(76, 86, 104, ALPHA)", 0.8, 3.8, 0.12, 0.42);
+  }
+
+  ctx.strokeStyle = "#4c5668";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#202938";
+  ctx.font = "15px system-ui";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  for (const tick of ticks) {
+    const x = qToX(tick);
+    line(ctx, x, height - pad.bottom, x, height - pad.bottom + 6);
+    ctx.fillText(formatAxisTick(tick), x, height - pad.bottom + 10);
+  }
+
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  for (const tick of ticks) {
+    const y = qToY(tick);
+    line(ctx, pad.left - 6, y, pad.left, y);
+    ctx.fillText(formatAxisTick(tick), pad.left - 10, y);
+  }
+
+  ctx.fillStyle = "#4c5668";
+  ctx.font = "20px system-ui";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(`${axes.xLabel} (1/A)`, pad.left + plotWidth / 2 - 42, height - 12);
+  ctx.save();
+  ctx.translate(24, pad.top + plotHeight / 2 + 40);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText(`${axes.yLabel} (1/A)`, 0, 0);
+  ctx.restore();
+}
+
+function drawQProbeOverlay(ctx, overlay, qToX, qToY, axes) {
+  if (!overlay) return;
+
+  if (overlay.type === "annulus") {
+    const rOuter = Math.abs(qToX(overlay.qMax) - qToX(0));
+    const rInner = Math.abs(qToX(overlay.qMin) - qToX(0));
+    const cx = qToX(0);
+    const cy = qToY(0);
+    ctx.fillStyle = "rgba(47, 95, 168, 0.11)";
+    ctx.beginPath();
+    ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+    ctx.arc(cx, cy, rInner, 0, Math.PI * 2, true);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(47, 95, 168, 0.5)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+    ctx.stroke();
+    if (rInner > 1) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, rInner, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    return;
+  }
+
+  if (overlay.type === "path" && overlay.points.length > 1) {
+    ctx.strokeStyle = "rgba(47, 95, 168, 0.75)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    overlay.points.forEach((point, index) => {
+      const x = qToX(point[axes.xKey] ?? 0);
+      const y = qToY(point[axes.yKey] ?? 0);
+      if (index === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+}
+
+function reciprocalMapForState(state, result) {
+  const fullMap = fullReciprocalMapForState(state);
+  const accessible = reciprocalPointsFromPeaks(state, result.peaks);
+  return {
+    fullPoints: fullMap,
+    accessiblePoints: accessible
+  };
+}
+
+function fullReciprocalMapForState(state) {
+  if (state.mode === "powder") {
+    return powderRingsFromLatticePoints(simulateReciprocalMap({ ...state, orientation: null }).points);
+  }
+  if (state.mode === "textured-powder") {
+    return texturedReciprocalMapForState(state);
+  }
+  const latticePoints = simulateReciprocalMap({ ...state, orientation: state.orientation }).points;
+  return state.scan === "phi-2theta-chi"
+    ? phiSweepRingsFromLatticePoints(latticePoints)
+    : latticePoints;
+}
+
+function texturedReciprocalMapForState(state) {
+  const textureStrength = clamp(state.orientation.texture ?? 0, 0, 1);
+  const displayPoints = [];
+  const randomWeight = 1 - textureStrength;
+
+  if (randomWeight > 1e-9) {
+    const powderBase = state.scan === "phi-2theta-chi"
+      ? phiSweepRingsFromLatticePoints(simulateReciprocalMap({ ...state, orientation: null }).points)
+      : powderRingsFromLatticePoints(simulateReciprocalMap({ ...state, orientation: null }).points);
+    displayPoints.push(...powderBase.map((point) => ({
+      ...point,
+      intensity: (point.intensity ?? 0) * randomWeight,
+      relativeIntensity: (point.relativeIntensity ?? 0) * randomWeight
+    })));
+  }
+
+  if (textureStrength > 1e-9) {
+    if (state.scan === "phi-2theta-chi") {
+      const texturedSamples = crystalliteOrientationSamples(state.orientation, { density: "display" });
+      const totalWeight = texturedSamples.reduce((sum, sample) => sum + sample.weight, 0) || 1;
+      for (const sample of texturedSamples) {
+        displayPoints.push(
+          ...weightedDisplayPointsForOrientation(
+            state,
+            sample.orientation,
+            textureStrength * sample.weight / totalWeight
+          )
+        );
+      }
+    } else {
+      const baseLattice = simulateReciprocalMap({ ...state, orientation: state.orientation }).points;
+      displayPoints.push(
+        ...texturedArcsFromLatticePoints(baseLattice, state.orientation.textureSpread ?? 0, textureStrength)
+      );
+    }
+  }
+
+  return aggregateDisplayPoints(displayPoints);
+}
+
+function weightedDisplayPointsForOrientation(state, orientation, weight) {
+  const latticePoints = simulateReciprocalMap({ ...state, orientation }).points;
+  const displayPoints = state.scan === "phi-2theta-chi"
+    ? phiSweepRingsFromLatticePoints(latticePoints)
+    : latticePoints;
+  return displayPoints.map((point) => ({
+    ...point,
+    intensity: (point.intensity ?? 0) * weight,
+    relativeIntensity: (point.relativeIntensity ?? 0) * weight
+  }));
+}
+
+function aggregateDisplayPoints(points) {
+  const groups = new Map();
+  for (const point of points) {
+    const key = displayPointKey(point);
+    const existing = groups.get(key);
+    if (existing) {
+      existing.intensity += point.intensity ?? 0;
+      existing.multiplicity += point.multiplicity ?? 1;
+      continue;
+    }
+    groups.set(key, {
+      ...point,
+      intensity: point.intensity ?? 0,
+      multiplicity: point.multiplicity ?? 1
+    });
+  }
+
+  const aggregated = [...groups.values()];
+  const maxIntensity = Math.max(...aggregated.map((point) => point.intensity), 1);
+  for (const point of aggregated) {
+    point.relativeIntensity = 100 * point.intensity / maxIntensity;
+  }
+  aggregated.sort((a, b) => {
+    const aMetric = pointSortMetric(a);
+    const bMetric = pointSortMetric(b);
+    return aMetric - bMetric;
+  });
+  return aggregated;
+}
+
+function displayPointKey(point) {
+  if (point.kind === "powder-ring") return `powder|${(point.qMagnitude ?? 0).toFixed(5)}`;
+  if (point.kind === "phi-sweep-ring") return `phi|${(point.qxy ?? 0).toFixed(5)}`;
+  if (point.kind === "textured-arc") {
+    return [
+      "arc",
+      (point.qMagnitude ?? 0).toFixed(5),
+      (point.centerAngle ?? 0).toFixed(5),
+      (point.arcHalfWidth ?? 0).toFixed(5)
+    ].join("|");
+  }
+  return [
+    "point",
+    (point.qx ?? 0).toFixed(5),
+    (point.qy ?? 0).toFixed(5),
+    (point.qz ?? 0).toFixed(5)
+  ].join("|");
+}
+
+function pointSortMetric(point) {
+  if (point.kind === "powder-ring") return point.qMagnitude ?? 0;
+  if (point.kind === "phi-sweep-ring") return point.qxy ?? 0;
+  if (point.kind === "textured-arc") return point.qMagnitude ?? 0;
+  return Math.hypot(point.qx ?? 0, point.qy ?? 0, point.qz ?? 0);
+}
+
+function pointsForRsmContent(rsmContent, fullPoints, accessiblePoints) {
+  if (rsmContent === "accessible-only") return accessiblePoints;
+  if (rsmContent === "full-lattice") return fullPoints;
+  return [...fullPoints, ...accessiblePoints];
+}
+
+function drawRsmPoints(ctx, points, axes, qToX, qToY, colorTemplate, minRadius, maxRadius, minAlpha, maxAlpha) {
+  for (const point of points) {
+    const intensity = clamp((point.relativeIntensity ?? 0) / 100, 0, 1);
+    const radius = minRadius + (maxRadius - minRadius) * intensity;
+    const alpha = minAlpha + (maxAlpha - minAlpha) * intensity;
+    if (point.kind === "textured-arc") {
+      const arcPoints = sampleTexturedArc(point, 48);
+      if (arcPoints.length < 2) continue;
+      ctx.strokeStyle = colorTemplate.replace("ALPHA", String(alpha));
+      ctx.lineWidth = radius;
+      ctx.beginPath();
+      arcPoints.forEach((arcPoint, index) => {
+        const x = qToX(arcPoint.qx);
+        const y = qToY(arcPoint.qz);
+        if (index === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      continue;
+    }
+    if (point.kind === "powder-ring" || point.kind === "phi-sweep-ring") {
+      const centerX = qToX(0);
+      const centerY = qToY(0);
+      const ringRadius = point.kind === "powder-ring" ? (point.qMagnitude ?? 0) : (point.qxy ?? 0);
+      const ringRadiusX = Math.abs(qToX(ringRadius) - centerX);
+      const ringRadiusY = Math.abs(qToY(ringRadius) - centerY);
+      if (ringRadiusX < 0.5 || ringRadiusY < 0.5) continue;
+      ctx.strokeStyle = colorTemplate.replace("ALPHA", String(alpha));
+      ctx.lineWidth = radius;
+      ctx.beginPath();
+      ctx.ellipse(centerX, centerY, ringRadiusX, ringRadiusY, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      continue;
+    }
+
+    const x = qToX(point[axes.xKey] ?? 0);
+    const y = qToY(point[axes.yKey] ?? 0);
+    ctx.fillStyle = colorTemplate.replace("ALPHA", String(alpha));
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function powderRingsFromLatticePoints(points) {
+  const rings = new Map();
+  for (const point of points) {
+    const qMagnitude = point.qMagnitude ?? Math.hypot(point.qx ?? 0, point.qy ?? 0, point.qz ?? 0);
+    if (!Number.isFinite(qMagnitude) || qMagnitude <= 0) continue;
+    const key = qMagnitude.toFixed(5);
+    const existing = rings.get(key);
+    if (existing) {
+      existing.relativeIntensity = Math.max(existing.relativeIntensity, point.relativeIntensity ?? 0);
+      existing.intensity += point.intensity ?? 0;
+      existing.multiplicity += 1;
+      continue;
+    }
+    rings.set(key, {
+      kind: "powder-ring",
+      h: point.h,
+      k: point.k,
+      l: point.l,
+      qx: qMagnitude,
+      qy: qMagnitude,
+      qz: qMagnitude,
+      qxy: qMagnitude,
+      qMagnitude,
+      intensity: point.intensity ?? 0,
+      relativeIntensity: point.relativeIntensity ?? 0,
+      multiplicity: 1
+    });
+  }
+  return [...rings.values()].sort((a, b) => a.qMagnitude - b.qMagnitude);
+}
+
+function phiSweepRingsFromLatticePoints(points) {
+  const rings = new Map();
+  for (const point of points) {
+    const qxy = point.qxy ?? Math.hypot(point.qx ?? 0, point.qy ?? 0);
+    if (!Number.isFinite(qxy) || qxy <= 1e-10) continue;
+    const key = qxy.toFixed(5);
+    const existing = rings.get(key);
+    if (existing) {
+      existing.relativeIntensity = Math.max(existing.relativeIntensity, point.relativeIntensity ?? 0);
+      existing.intensity += point.intensity ?? 0;
+      existing.multiplicity += 1;
+      continue;
+    }
+    rings.set(key, {
+      kind: "phi-sweep-ring",
+      h: point.h,
+      k: point.k,
+      l: point.l,
+      qx: qxy,
+      qy: qxy,
+      qz: point.qz ?? 0,
+      qxy,
+      qMagnitude: point.qMagnitude ?? Math.hypot(qxy, point.qz ?? 0),
+      intensity: point.intensity ?? 0,
+      relativeIntensity: point.relativeIntensity ?? 0,
+      multiplicity: 1
+    });
+  }
+  return [...rings.values()].sort((a, b) => a.qxy - b.qxy);
+}
+
+function texturedArcsFromLatticePoints(points, spreadDegrees, weight = 1) {
+  const arcs = new Map();
+  const arcHalfWidth = Math.max(0, Math.min(spreadDegrees, 180)) * Math.PI / 180;
+  for (const point of points) {
+    const qMagnitude = point.qMagnitude ?? Math.hypot(point.qx ?? 0, point.qy ?? 0, point.qz ?? 0);
+    if (!Number.isFinite(qMagnitude) || qMagnitude <= 1e-10) continue;
+    const centerAngle = Math.atan2(point.qz ?? 0, point.qx ?? 0);
+    const key = [
+      qMagnitude.toFixed(5),
+      centerAngle.toFixed(5),
+      arcHalfWidth.toFixed(5)
+    ].join("|");
+    const existing = arcs.get(key);
+    if (existing) {
+      existing.intensity += (point.intensity ?? 0) * weight;
+      existing.multiplicity += 1;
+      continue;
+    }
+    arcs.set(key, {
+      kind: "textured-arc",
+      h: point.h,
+      k: point.k,
+      l: point.l,
+      qx: point.qx ?? 0,
+      qy: point.qy ?? 0,
+      qz: point.qz ?? 0,
+      qMagnitude,
+      centerAngle,
+      arcHalfWidth,
+      intensity: (point.intensity ?? 0) * weight,
+      relativeIntensity: point.relativeIntensity ?? 0,
+      multiplicity: 1
+    });
+  }
+  return [...arcs.values()].sort((a, b) => a.qMagnitude - b.qMagnitude || a.centerAngle - b.centerAngle);
+}
+
+function sampleTexturedArc(point, sampleCount = 48) {
+  if (point.kind !== "textured-arc") return [];
+  if (!Number.isFinite(point.qMagnitude) || point.qMagnitude <= 0) return [];
+  const halfWidth = point.arcHalfWidth ?? 0;
+  if (halfWidth <= 1e-9) {
+    return [{
+      qx: point.qMagnitude * Math.cos(point.centerAngle),
+      qz: point.qMagnitude * Math.sin(point.centerAngle)
+    }];
+  }
+  const start = point.centerAngle - halfWidth;
+  const stop = point.centerAngle + halfWidth;
+  const points = [];
+  for (let index = 0; index < sampleCount; index += 1) {
+    const fraction = index / Math.max(sampleCount - 1, 1);
+    const angle = start + (stop - start) * fraction;
+    points.push({
+      qx: point.qMagnitude * Math.cos(angle),
+      qz: point.qMagnitude * Math.sin(angle)
+    });
+  }
+  return points;
+}
+
+function reciprocalPointsFromPeaks(state, peaks) {
+  const points = peaks
+    .map((peak) => reciprocalPointFromPeak(state, peak))
+    .filter(Boolean)
+    .map((point) => ({
+      ...point,
+      relativeIntensity: clamp(point.relativeIntensity, 0, 100)
+    }));
+
+  points.sort((a, b) => b.relativeIntensity - a.relativeIntensity);
+  return points;
+}
+
+function reciprocalPointFromPeak(state, peak) {
+  if (![peak.h, peak.k, peak.l].every((value) => Number.isFinite(value))) return null;
+  const intensity = Number.isFinite(peak.relativeIntensity) ? peak.relativeIntensity : 0;
+  const q = qLabForScan(state, peak.twoTheta);
+  return { ...q, relativeIntensity: intensity };
+}
+
+function reciprocalAxesForState(state) {
+  if (state.scan === "phi-2theta-chi") {
+    return { xKey: "qx", yKey: "qy", xLabel: "Qx", yLabel: "Qy" };
+  }
+  return { xKey: "qx", yKey: "qz", xLabel: "Qx", yLabel: "Qz" };
+}
+
+function qProbeOverlay(state) {
+  const samples = sampleRange(state.twoThetaMin, state.twoThetaMax, 160);
+  return {
+    type: "path",
+    points: samples.map((twoTheta) => qLabForScan(state, twoTheta))
+  };
+}
+
+function qLabForScan(state, twoTheta) {
+  return momentumTransferForScan({
+    scan: state.scan,
+    twoTheta,
+    wavelength: state.wavelength,
+    omega: state.omega,
+    theta: state.theta
+  });
+}
+
+function overlayExtentPoints(overlay) {
+  if (!overlay) return [];
+  if (overlay.type === "path") return overlay.points;
+  if (overlay.type === "annulus") {
+    return [
+      { qx: -overlay.qMax, qy: -overlay.qMax, qz: -overlay.qMax },
+      { qx: overlay.qMax, qy: overlay.qMax, qz: overlay.qMax }
+    ];
+  }
+  return [];
+}
+
+function sampleRange(min, max, sampleCount) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return [0];
+  if (Math.abs(max - min) < 1e-9) return [min];
+  const samples = [];
+  for (let index = 0; index < sampleCount; index += 1) {
+    const fraction = index / (sampleCount - 1);
+    samples.push(min + (max - min) * fraction);
+  }
+  return samples;
+}
+
 function axisTicks(min, max, targetCount = 8) {
   if (!Number.isFinite(min) || !Number.isFinite(max) || min === max) return [min];
   const ascending = max > min;
@@ -352,7 +883,6 @@ function renderPeaks(peaks, state) {
       </tr>
     `)
     .join("");
-  document.body.dataset.mode = state.mode;
 }
 
 function isSingleCrystalMode(state) {
@@ -365,6 +895,7 @@ function secondaryAngleValue(peak, state) {
 }
 
 function patternTitle(state) {
+  if (state.plotView === "reciprocal-space-map") return "Reciprocal-Space Map";
   const scanTitle = scanTitleText(state.scan);
   if (state.mode === "single-crystal") return `Single-Crystal ${scanTitle}`;
   if (state.mode === "textured-powder") return `Textured Powder ${scanTitle}`;
@@ -382,6 +913,24 @@ function geometryLabel(state) {
 }
 
 function calculationLabel(state) {
+  if (state.plotView === "reciprocal-space-map") {
+    const axes = reciprocalAxesForState(state);
+    const fullLayerText = state.mode === "powder"
+      ? "powder rings"
+      : state.mode === "textured-powder" && state.scan === "phi-2theta-chi"
+        ? "textured phi-swept lattice loci"
+      : state.mode === "textured-powder"
+          ? "textured reciprocal-lattice arcs"
+      : state.scan === "phi-2theta-chi"
+        ? "phi-swept lattice loci"
+        : "full reciprocal lattice";
+    const contentText = state.rsmContent === "accessible-only"
+      ? "accessible reflections"
+      : state.rsmContent === "full-lattice"
+        ? fullLayerText
+        : `accessible plus ${fullLayerText}`;
+    return `Reciprocal-space map: lab ${axes.xLabel}-${axes.yLabel}, ${contentText}, max hkl ${state.maxIndex}`;
+  }
   const scan = state.scan === "omega-2theta" ? "omega-2theta" : state.scan === "phi-2theta-chi" ? "phi-2theta_chi" : "theta-2theta";
   if (state.mode === "single-crystal" && state.scan === "phi-2theta-chi") return `Single crystal, ${scan}: omega ${state.omega} deg, theta ${state.theta} deg`;
   if (state.scan === "omega-2theta") return `${modeLabel(state.mode)}, ${scan}: omega ${state.omega} deg`;
