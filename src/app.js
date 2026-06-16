@@ -8,8 +8,9 @@ import {
   parseCif,
   prepareStructure,
   simulateReciprocalMap,
+  simulateTexturedReciprocalIntensityMap,
   simulateXrd
-} from "./xrd.js?v=20260616-4";
+} from "./xrd.js?v=20260616-6";
 
 const form = document.querySelector("#setup-form");
 const cifInput = document.querySelector("#cif-input");
@@ -42,6 +43,7 @@ const textureSpreadInput = form.elements.textureSpread;
 const calculationSummary = document.querySelector("#calculation-summary");
 let importedCifSymmetryOperations = null;
 let importedCifRawSpaceGroup = null;
+let texturedRsmCache = null;
 
 form.addEventListener("input", handleFormInput);
 cifInput.addEventListener("change", handleCifInput);
@@ -331,7 +333,7 @@ function drawReciprocalMap(canvas, reciprocalMap, state) {
   const plotWidth = width - pad.left - pad.right;
   const plotHeight = height - pad.top - pad.bottom;
   const axes = reciprocalAxesForState(state);
-  const { fullPoints, accessiblePoints } = reciprocalMap;
+  const { fullPoints, accessiblePoints, intensityMap } = reciprocalMap;
   const points = pointsForRsmContent(state.rsmContent, fullPoints, accessiblePoints);
   const overlay = qProbeOverlay(state);
 
@@ -348,6 +350,10 @@ function drawReciprocalMap(canvas, reciprocalMap, state) {
   const qMax = qExtent;
   const qToX = (q) => pad.left + ((q - qMin) / (qMax - qMin)) * plotWidth;
   const qToY = (q) => pad.top + (1 - (q - qMin) / (qMax - qMin)) * plotHeight;
+
+  if (intensityMap && state.rsmContent !== "accessible-only") {
+    drawRsmHeatmap(ctx, intensityMap, qToX, qToY);
+  }
 
   ctx.strokeStyle = "#d5dbe7";
   ctx.lineWidth = 1;
@@ -449,13 +455,86 @@ function drawQProbeOverlay(ctx, overlay, qToX, qToY, axes) {
   }
 }
 
+function drawRsmHeatmap(ctx, intensityMap, qToX, qToY) {
+  const halfStep = intensityMap.qExtent / Math.max(intensityMap.gridSize - 1, 1);
+  for (const cell of intensityMap.cells) {
+    const intensity = clamp((cell.relativeIntensity ?? 0) / 100, 0, 1);
+    if (intensity < 0.02) continue;
+    const x0 = qToX(cell.x - halfStep);
+    const x1 = qToX(cell.x + halfStep);
+    const y0 = qToY(cell.y - halfStep);
+    const y1 = qToY(cell.y + halfStep);
+    ctx.fillStyle = `rgba(76, 86, 104, ${0.03 + 0.3 * intensity})`;
+    ctx.fillRect(
+      Math.min(x0, x1),
+      Math.min(y0, y1),
+      Math.abs(x1 - x0) + 1,
+      Math.abs(y1 - y0) + 1
+    );
+  }
+}
+
 function reciprocalMapForState(state, result) {
   const fullMap = fullReciprocalMapForState(state);
+  const intensityMap = texturedIntensityMapForState(state, fullMap);
   const accessible = reciprocalPointsFromPeaks(state, result.peaks);
   return {
     fullPoints: fullMap,
-    accessiblePoints: accessible
+    accessiblePoints: accessible,
+    intensityMap
   };
+}
+
+function texturedIntensityMapForState(state, fullMap) {
+  if (state.mode !== "textured-powder") return null;
+  const extentPoints = fullMap;
+  const qExtent = Math.max(
+    0.25,
+    ...extentPoints.map((point) => {
+      if (state.scan === "phi-2theta-chi") {
+        return point.kind === "phi-sweep-ring"
+          ? Math.abs(point.qxy ?? 0)
+          : Math.max(Math.abs(point.qx ?? 0), Math.abs(point.qy ?? 0));
+      }
+      if (point.kind === "powder-ring") return Math.abs(point.qMagnitude ?? 0);
+      if (point.kind === "textured-arc") return Math.abs(point.qMagnitude ?? 0);
+      return Math.max(Math.abs(point.qx ?? 0), Math.abs(point.qz ?? 0));
+    })
+  );
+
+  const cacheKey = JSON.stringify({
+    cell: state.cell,
+    maxIndex: state.maxIndex,
+    scan: state.scan,
+    qExtent: Number(qExtent.toFixed(4)),
+    orientation: state.orientation,
+    atomCount: state.atoms.length,
+    atomsText: state.atoms.map((atom) => `${atom.element}:${atom.x},${atom.y},${atom.z},${atom.bIso ?? ""},${atom.fp ?? ""},${atom.fpp ?? ""}`).join("|")
+  });
+  if (texturedRsmCache?.key === cacheKey) {
+    return texturedRsmCache.value;
+  }
+
+  const map = simulateTexturedReciprocalIntensityMap({
+    cell: state.cell,
+    atoms: state.atoms,
+    maxIndex: state.maxIndex,
+    orientation: state.orientation,
+    scan: state.scan,
+    qExtent,
+    gridSize: texturedRsmGridSize(state)
+  });
+  texturedRsmCache = {
+    key: cacheKey,
+    value: map
+  };
+  return map;
+}
+
+function texturedRsmGridSize(state) {
+  if (state.scan === "phi-2theta-chi") return 104;
+  if ((state.orientation.textureSpread ?? 0) >= 90) return 80;
+  return 96;
 }
 
 function fullReciprocalMapForState(state) {

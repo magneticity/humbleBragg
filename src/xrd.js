@@ -371,6 +371,132 @@ export function simulateReciprocalMap({ cell, atoms, maxIndex, orientation = nul
   return { points };
 }
 
+export function simulateTexturedReciprocalIntensityMap({
+  cell,
+  atoms,
+  maxIndex,
+  orientation = {},
+  scan = "theta-2theta",
+  qExtent = 2,
+  gridSize = 160
+}) {
+  const axisKeys = scan === "phi-2theta-chi" ? ["qx", "qy"] : ["qx", "qz"];
+  const [ar, br, cr] = reciprocalVectors(cell);
+  const texturedOrientation = {
+    ...orientation,
+    matrix: orientation.matrix ?? orientationMatrix(orientation)
+  };
+  const angleSampleCount = Math.max(96, Math.min(192, gridSize * 2));
+  const sampledDirections = [];
+  for (let index = 0; index < angleSampleCount; index += 1) {
+    const angle = (2 * Math.PI * index) / angleSampleCount;
+    sampledDirections.push(axisKeys[1] === "qy"
+      ? [Math.cos(angle), Math.sin(angle), 0]
+      : [Math.cos(angle), 0, Math.sin(angle)]);
+  }
+  const reflections = [];
+
+  for (let h = -maxIndex; h <= maxIndex; h += 1) {
+    for (let k = -maxIndex; k <= maxIndex; k += 1) {
+      for (let l = -maxIndex; l <= maxIndex; l += 1) {
+        if (h === 0 && k === 0 && l === 0) continue;
+        const gCrystal = add(add(scale(ar, h), scale(br, k)), scale(cr, l));
+        const gLength = length(gCrystal);
+        const baseIntensity = structureFactorMagnitude(atoms, h, k, l, cell) ** 2;
+        if (!Number.isFinite(baseIntensity) || baseIntensity < 1e-8 || gLength < 1e-10) continue;
+        reflections.push({
+          gDirection: scale(gCrystal, 1 / gLength),
+          gLength,
+          baseIntensity,
+          directionalWeights: sampledDirections.map((direction) => {
+            return orientationDistributionWeight(
+              scale(gCrystal, 1 / gLength),
+              direction,
+              texturedOrientation,
+              { spinSamples: 12 }
+            );
+          })
+        });
+      }
+    }
+  }
+  reflections.sort((left, right) => left.gLength - right.gLength);
+
+  const cells = [];
+  const sigmaQ = Math.max((2 * qExtent) / Math.max(gridSize - 1, 1), 0.01);
+  const sigmaCutoff = 5;
+  let maxIntensity = 0;
+
+  for (let yi = 0; yi < gridSize; yi += 1) {
+    const y = -qExtent + (2 * qExtent * yi) / Math.max(gridSize - 1, 1);
+    for (let xi = 0; xi < gridSize; xi += 1) {
+      const x = -qExtent + (2 * qExtent * xi) / Math.max(gridSize - 1, 1);
+      const qVector = axisKeys[1] === "qy" ? [x, y, 0] : [x, 0, y];
+      const qLength = length(qVector);
+      if (qLength < 1e-10) {
+        cells.push({ x, y, intensity: 0 });
+        continue;
+      }
+
+      const qDirection = scale(qVector, 1 / qLength);
+      const directionAngle = axisKeys[1] === "qy" ? Math.atan2(qDirection[1], qDirection[0]) : Math.atan2(qDirection[2], qDirection[0]);
+      const wrappedAngle = directionAngle < 0 ? directionAngle + 2 * Math.PI : directionAngle;
+      const directionIndex = Math.min(
+        angleSampleCount - 1,
+        Math.round((wrappedAngle / (2 * Math.PI)) * (angleSampleCount - 1))
+      );
+      let intensity = 0;
+      const minLength = qLength - sigmaCutoff * sigmaQ;
+      const maxLength = qLength + sigmaCutoff * sigmaQ;
+      const startIndex = lowerBoundReflections(reflections, minLength);
+      const endIndex = upperBoundReflections(reflections, maxLength);
+      for (let index = startIndex; index < endIndex; index += 1) {
+        const reflection = reflections[index];
+        const radialWeight = Math.exp(-0.5 * ((qLength - reflection.gLength) / sigmaQ) ** 2);
+        const textureWeight = reflection.directionalWeights[directionIndex];
+        const contribution = reflection.baseIntensity * textureWeight * radialWeight;
+        intensity += contribution;
+      }
+
+      maxIntensity = Math.max(maxIntensity, intensity);
+      cells.push({ x, y, intensity });
+    }
+  }
+
+  for (const cellPoint of cells) {
+    cellPoint.relativeIntensity = maxIntensity > 0 ? 100 * cellPoint.intensity / maxIntensity : 0;
+  }
+
+  return {
+    axisKeys,
+    qExtent,
+    gridSize,
+    cells
+  };
+}
+
+function lowerBoundReflections(reflections, target) {
+  let low = 0;
+  let high = reflections.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (reflections[middle].gLength < target) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function upperBoundReflections(reflections, target) {
+  let low = 0;
+  let high = reflections.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (reflections[middle].gLength <= target) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 function simulatePowderScanPattern(options) {
   const scan = normalizedScan(options);
   if (scan === "theta-2theta") return simulatePowderPattern(options);
@@ -853,13 +979,12 @@ function multiplyMatrixVector(matrix, vector) {
   return matrix.map((row) => dot(row, vector));
 }
 
-function orientationDistributionWeight(gCrystalDirection, qDirection, orientation = {}) {
+function orientationDistributionWeight(gCrystalDirection, qDirection, orientation = {}, { spinSamples = 36 } = {}) {
   const spread = Math.max(orientation.textureSpread ?? 0, 0);
   if (spread >= 179.9) return 1;
 
-  const preferredMatrix = orientationMatrix(orientation);
+  const preferredMatrix = orientation.matrix ?? orientationMatrix(orientation);
   const baseScatteringMatrix = rotationBetweenVectors(gCrystalDirection, qDirection);
-  const spinSamples = 36;
   let weight = 0;
   for (let index = 0; index < spinSamples; index += 1) {
     const spin = 360 * index / spinSamples;
