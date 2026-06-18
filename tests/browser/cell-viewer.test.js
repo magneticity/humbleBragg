@@ -209,8 +209,8 @@ test("powder disables orientation controls while scan remains selectable", async
       await assertInputValue(page.locator('input[name="texture"]'), "100");
       await assertInputValue(page.locator('input[name="textureSpread"]'), "12");
       await page.locator('select[name="scan"]').selectOption("omega-2theta");
-      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Textured Powder Omega-2Theta");
-      await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Textured powder, omega-2theta: omega 0 deg");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Textured Powder Fixed-Omega 2Theta");
+      await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Textured powder, fixed-omega 2theta: omega 0 deg");
 
       await page.locator('select[name="mode"]').selectOption("single-crystal");
       await assertDisabled(page.locator("#crystal-orientation-fieldset"), false);
@@ -222,7 +222,7 @@ test("powder disables orientation controls while scan remains selectable", async
       await assertDisabled(page.locator('input[name="detectorTwoTheta"]'), true);
       await assertDisabled(page.locator('input[name="texture"]'), true);
       await assertDisabled(page.locator('input[name="textureSpread"]'), true);
-      await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Single crystal, omega-2theta: omega 0 deg");
+      await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Single crystal, fixed-omega 2theta: omega 0 deg");
       await page.locator('select[name="scan"]').selectOption("rocking-curve");
       await assertDisabled(page.locator('input[name="omega"]'), true);
       await assertDisabled(page.locator('input[name="theta"]'), true);

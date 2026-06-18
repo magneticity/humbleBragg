@@ -1094,11 +1094,11 @@ function patternTitle(state) {
 
 function geometryLabel(state) {
   if (state.mode === "single-crystal" && state.scan === "phi-2theta-chi") return "in-plane scan about lab z";
-  if (state.mode === "single-crystal" && state.scan === "omega-2theta") return "omega-set beam plus oriented reciprocal lattice";
+  if (state.mode === "single-crystal" && state.scan === "omega-2theta") return "fixed-omega beam plus oriented reciprocal lattice";
   if (state.mode === "single-crystal" && state.scan === "rocking-curve") return "rocking scan with fixed detector 2theta";
   if (state.mode === "single-crystal") return "symmetric single-crystal scan in the x-z plane";
   if (state.mode === "textured-powder") return "powder rings weighted by preferred orientation";
-  if (state.scan === "omega-2theta") return "ideal powder omega-2theta scan";
+  if (state.scan === "omega-2theta") return "ideal powder fixed-omega 2theta scan";
   if (state.scan === "rocking-curve") return "rocking scan through powder or texture ensemble";
   if (state.scan === "phi-2theta-chi") return "ideal powder in-plane scan";
   return "ideal powder theta-2theta scan";
@@ -1124,7 +1124,7 @@ function calculationLabel(state) {
     return `Reciprocal-space map: lab ${axes.xLabel}-${axes.yLabel}, ${contentText}, max hkl ${state.maxIndex}`;
   }
   const scan = state.scan === "omega-2theta"
-    ? "omega-2theta"
+    ? "fixed-omega 2theta"
     : state.scan === "phi-2theta-chi"
       ? "phi-2theta_chi"
       : state.scan === "rocking-curve"
@@ -1139,7 +1139,7 @@ function calculationLabel(state) {
 }
 
 function scanTitleText(scan) {
-  if (scan === "omega-2theta") return "Omega-2Theta";
+  if (scan === "omega-2theta") return "Fixed-Omega 2Theta";
   if (scan === "phi-2theta-chi") return "Phi-2Theta_chi";
   if (scan === "rocking-curve") return "Rocking Curve";
   return "Theta-2Theta";
