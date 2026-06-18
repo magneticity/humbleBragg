@@ -1,6 +1,6 @@
 import * as THREE from "../node_modules/three/build/three.module.js";
 import { OrbitControls } from "../node_modules/three/examples/jsm/controls/OrbitControls.js";
-import { latticeVectors } from "./xrd.js?v=20260618-10";
+import { latticeVectors } from "./xrd.js?v=20260618-11";
 
 const DEG_TO_RAD = Math.PI / 180;
 

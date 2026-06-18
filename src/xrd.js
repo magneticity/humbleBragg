@@ -1,4 +1,4 @@
-import { FORM_FACTOR_S_GRID, FORM_FACTOR_TABLE } from "./form-factor-data.js?v=20260612-1";
+import { FORM_FACTOR_S_GRID, FORM_FACTOR_TABLE } from "./form-factor-data.js?v=20260618-2";
 
 const DEG_TO_RAD = Math.PI / 180;
 
