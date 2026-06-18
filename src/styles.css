@@ -95,11 +95,27 @@ h2 {
   flex-wrap: wrap;
 }
 
+.visually-hidden-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .file-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: auto;
   padding: 9px 13px;
   font-size: 13px;
   font-weight: 700;
+  cursor: pointer;
 }
 
 .file-name {

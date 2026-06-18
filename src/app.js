@@ -14,7 +14,6 @@ import {
 
 const form = document.querySelector("#setup-form");
 const cifInput = document.querySelector("#cif-input");
-const cifButton = document.querySelector("#cif-button");
 const cifFileName = document.querySelector("#cif-file-name");
 const cifStatus = document.querySelector("#cif-status");
 const cifSymmetrySummary = document.querySelector("#cif-symmetry-summary");
@@ -67,7 +66,6 @@ let lastRenderedScan = null;
 let scheduledRenderToken = 0;
 
 form.addEventListener("input", handleFormInput);
-cifButton.addEventListener("click", () => cifInput.click());
 cifInput.addEventListener("change", handleCifInput);
 snapCellView.addEventListener("change", update);
 simulateButton.addEventListener("click", () => update({ forceSimulation: true }));
