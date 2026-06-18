@@ -14,6 +14,8 @@ import {
 
 const form = document.querySelector("#setup-form");
 const cifInput = document.querySelector("#cif-input");
+const cifButton = document.querySelector("#cif-button");
+const cifFileName = document.querySelector("#cif-file-name");
 const cifStatus = document.querySelector("#cif-status");
 const cifSymmetrySummary = document.querySelector("#cif-symmetry-summary");
 const patternCanvas = document.querySelector("#pattern-canvas");
@@ -46,14 +48,26 @@ const thetaInput = form.elements.theta;
 const detectorTwoThetaInput = form.elements.detectorTwoTheta;
 const textureStrengthInput = form.elements.texture;
 const textureSpreadInput = form.elements.textureSpread;
+const plotViewSelect = form.elements.plotView;
+const poleHInput = form.elements.poleH;
+const poleKInput = form.elements.poleK;
+const poleLInput = form.elements.poleL;
+const polePsiMaxInput = form.elements.polePsiMax;
+const twoThetaMinInput = form.elements.twoThetaMin;
+const twoThetaMaxInput = form.elements.twoThetaMax;
+const fwhmInput = form.elements.fwhm;
+const rsmContentSelect = form.elements.rsmContent;
 const calculationSummary = document.querySelector("#calculation-summary");
 let importedCifSymmetryOperations = null;
 let importedCifRawSpaceGroup = null;
 let texturedRsmCache = null;
 let lastSimulatedStateKey = null;
 let lastSimulatedPayload = null;
+let lastRenderedScan = null;
+let scheduledRenderToken = 0;
 
 form.addEventListener("input", handleFormInput);
+cifButton.addEventListener("click", () => cifInput.click());
 cifInput.addEventListener("change", handleCifInput);
 snapCellView.addEventListener("change", update);
 simulateButton.addEventListener("click", () => update({ forceSimulation: true }));
@@ -61,40 +75,47 @@ update();
 
 function readState() {
   const data = new FormData(form);
-  const inputAtoms = parseAtoms(data.get("atoms"));
+  const scan = form.elements.scan.value;
+  const inputAtoms = parseAtoms(form.elements.atoms.value);
   const structure = prepareStructure(inputAtoms, {
-    structureMode: data.get("structureMode"),
-    spaceGroup: data.get("spaceGroup"),
+    structureMode: form.elements.structureMode.value,
+    spaceGroup: form.elements.spaceGroup.value,
     symmetryOperations: importedCifSymmetryOperations
   });
   return {
     cell: {
-      a: number(data, "a"),
-      b: number(data, "b"),
-      c: number(data, "c"),
-      alpha: number(data, "alpha"),
-      beta: number(data, "beta"),
-      gamma: number(data, "gamma")
+      a: inputNumber("a"),
+      b: inputNumber("b"),
+      c: inputNumber("c"),
+      alpha: inputNumber("alpha"),
+      beta: inputNumber("beta"),
+      gamma: inputNumber("gamma")
     },
     atoms: structure.atoms,
     structure,
-    structureMode: data.get("structureMode"),
-    spaceGroup: data.get("spaceGroup"),
-    mode: data.get("mode"),
-    scan: data.get("scan"),
-    plotView: data.get("plotView") ?? "pattern",
-    rsmContent: data.get("rsmContent") ?? "both",
-    wavelength: number(data, "wavelength"),
-    twoThetaMin: number(data, "twoThetaMin"),
-    twoThetaMax: number(data, "twoThetaMax"),
-    fwhm: number(data, "fwhm"),
-    maxIndex: number(data, "maxIndex"),
+    structureMode: form.elements.structureMode.value,
+    spaceGroup: form.elements.spaceGroup.value,
+    mode: form.elements.mode.value,
+    scan,
+    plotView: scan === "pole-figure" ? "pattern" : form.elements.plotView.value,
+    rsmContent: form.elements.rsmContent.value,
+    wavelength: inputNumber("wavelength"),
+    twoThetaMin: inputNumber("twoThetaMin"),
+    twoThetaMax: inputNumber("twoThetaMax"),
+    fwhm: inputNumber("fwhm"),
+    maxIndex: inputNumber("maxIndex"),
     rockingAcceptance: inputNumber("rockingAcceptance"),
     omega: inputNumber("omega"),
     theta: inputNumber("theta"),
     detectorTwoTheta: inputNumber("detectorTwoTheta"),
-    autoUpdateHeavy: data.get("autoUpdateHeavy") === "on",
-    lorentzPolarization: data.get("lorentzPolarization") === "on",
+    autoUpdateHeavy: form.elements.autoUpdateHeavy.checked,
+    lorentzPolarization: form.elements.lorentzPolarization.checked,
+    poleFigure: {
+      h: inputNumber("poleH"),
+      k: inputNumber("poleK"),
+      l: inputNumber("poleL"),
+      psiMax: inputNumber("polePsiMax")
+    },
     orientation: {
       roll: inputNumber("roll"),
       pitch: inputNumber("pitch"),
@@ -110,6 +131,7 @@ function update({ forceSimulation = false } = {}) {
     const state = readState();
     document.body.dataset.mode = state.mode;
     document.body.dataset.plotView = state.plotView;
+    document.body.dataset.scan = state.scan;
     updateOrientationAvailability(state);
     cellViewer.configure(cellViewerOptions());
     cellViewer.update(cellViewerState(state));
@@ -150,6 +172,8 @@ function update({ forceSimulation = false } = {}) {
     hidePendingSimulation();
     renderSimulation(state, payload);
     geometryViewer.update(state, payload.result.peaks);
+    scheduleFollowupRender(state, payload);
+    lastRenderedScan = state.scan;
   } catch (error) {
     console.error(error);
     hidePendingSimulation();
@@ -159,6 +183,7 @@ function update({ forceSimulation = false } = {}) {
 
 function updateOrientationAvailability(state) {
   const disabled = state.mode === "powder";
+  const poleFigureScan = state.scan === "pole-figure";
   crystalOrientationFieldset.disabled = disabled;
   snapCellView.disabled = disabled;
   rockingAcceptanceInput.disabled = state.mode !== "single-crystal";
@@ -167,6 +192,18 @@ function updateOrientationAvailability(state) {
   detectorTwoThetaInput.disabled = state.scan !== "rocking-curve";
   textureStrengthInput.disabled = state.mode !== "textured-powder";
   textureSpreadInput.disabled = state.mode !== "textured-powder";
+  plotViewSelect.disabled = poleFigureScan;
+  rsmContentSelect.disabled = poleFigureScan || state.plotView !== "reciprocal-space-map";
+  poleHInput.disabled = !poleFigureScan;
+  poleKInput.disabled = !poleFigureScan;
+  poleLInput.disabled = !poleFigureScan;
+  polePsiMaxInput.disabled = !poleFigureScan;
+  twoThetaMinInput.disabled = poleFigureScan;
+  twoThetaMaxInput.disabled = poleFigureScan;
+  fwhmInput.disabled = poleFigureScan;
+  if (poleFigureScan && plotViewSelect.value !== "pattern") {
+    plotViewSelect.value = "pattern";
+  }
   if (disabled && snapCellView.checked) {
     snapCellView.checked = false;
   }
@@ -205,6 +242,7 @@ function handleFormInput(event) {
 async function handleCifInput(event) {
   const file = event.target.files?.[0];
   if (!file) return;
+  cifFileName.textContent = file.name;
 
   try {
     const imported = parseCif(await file.text());
@@ -282,6 +320,12 @@ function updateCellLegend(atoms) {
 
 function renderSimulation(state, payload) {
   const { result, reciprocalMap } = payload;
+  if (state.scan === "pole-figure") {
+    drawPoleFigure(patternCanvas, result.poleFigure, state);
+    peakCount.textContent = poleFigureSummary(result.poleFigure);
+    peaksBody.innerHTML = "";
+    return;
+  }
   if (state.plotView === "reciprocal-space-map") {
     drawReciprocalMap(patternCanvas, reciprocalMap, state);
     const fullLabel = state.mode === "powder"
@@ -307,6 +351,20 @@ function renderSimulation(state, payload) {
   const visiblePeaks = displayablePeaks(result.peaks);
   renderPeaks(visiblePeaks, state);
   peakCount.textContent = `${visiblePeaks.length} peaks`;
+}
+
+function scheduleFollowupRender(state, payload) {
+  const needsFollowup = state.scan === "pole-figure" || lastRenderedScan === "pole-figure";
+  if (!needsFollowup) return;
+
+  const token = ++scheduledRenderToken;
+  requestAnimationFrame(() => {
+    if (token !== scheduledRenderToken) return;
+    requestAnimationFrame(() => {
+      if (token !== scheduledRenderToken) return;
+      renderSimulation(state, payload);
+    });
+  });
 }
 
 function requiresManualSimulation(state) {
@@ -356,6 +414,7 @@ function simulationStateKey(state) {
     omega: state.omega,
     theta: state.theta,
     detectorTwoTheta: state.detectorTwoTheta,
+    poleFigure: state.poleFigure,
     lorentzPolarization: state.lorentzPolarization,
     orientation: state.orientation,
     cifSymmetryOperations: importedCifSymmetryOperations,
@@ -429,6 +488,85 @@ function drawPattern(canvas, profile, peaks, state) {
   ctx.rotate(-Math.PI / 2);
   ctx.fillText("relative intensity", 0, 0);
   ctx.restore();
+}
+
+function drawPoleFigure(canvas, poleFigure, state) {
+  const ctx = resizeCanvasToDisplaySize(canvas);
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const pad = 30;
+  const radius = Math.max(1, Math.min(width, height) / 2 - pad - 18);
+  const cx = width / 2;
+  const cy = height / 2;
+  const psiMax = poleFigure?.psiMax ?? 85;
+
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = "#f7f8fb";
+  ctx.fillRect(0, 0, width, height);
+
+  if (!poleFigure) return;
+
+  const toXY = (phiDegrees, psiDegrees) => {
+    const angle = (phiDegrees - 90) * Math.PI / 180;
+    const r = radius * (psiDegrees / psiMax);
+    return {
+      x: cx + r * Math.cos(angle),
+      y: cy + r * Math.sin(angle)
+    };
+  };
+
+  drawPoleFigureHeatmap(ctx, canvas, poleFigure, cx, cy, radius, psiMax);
+
+  ctx.strokeStyle = "#d5dbe7";
+  ctx.lineWidth = 1;
+  for (const psiTick of axisTicks(0, psiMax, 5)) {
+    const ringRadius = radius * (psiTick / psiMax);
+    ctx.beginPath();
+    ctx.arc(cx, cy, ringRadius, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  for (let phi = 0; phi < 360; phi += 45) {
+    const { x, y } = toXY(phi, psiMax);
+    line(ctx, cx, cy, x, y);
+  }
+
+  ctx.strokeStyle = "#4c5668";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = "#202938";
+  ctx.font = "14px system-ui";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const phi of [0, 90, 180, 270]) {
+    const labelPoint = toXY(phi, psiMax + 7);
+    ctx.fillText(`${phi}`, labelPoint.x, labelPoint.y);
+  }
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  for (const psiTick of axisTicks(0, psiMax, 5).filter((value) => value > 0)) {
+    const labelPoint = toXY(45, psiTick);
+    ctx.fillText(`${formatAxisTick(psiTick)} deg`, labelPoint.x + 6, labelPoint.y - 4);
+  }
+
+  ctx.font = "16px system-ui";
+  ctx.fillText("phi (deg)", cx - 28, height - 12);
+  ctx.save();
+  ctx.translate(16, cy + 24);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText("psi (deg)", 0, 0);
+  ctx.restore();
+
+  if (!poleFigure.accessible) {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.86)";
+    ctx.fillRect(cx - 168, cy - 24, 336, 48);
+    ctx.fillStyle = "#202938";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("Selected hkl is not accessible at this wavelength.", cx, cy);
+  }
 }
 
 function drawReciprocalMap(canvas, reciprocalMap, state) {
@@ -518,6 +656,41 @@ function drawReciprocalMap(canvas, reciprocalMap, state) {
   ctx.translate(24, pad.top + plotHeight / 2 + 40);
   ctx.rotate(-Math.PI / 2);
   ctx.fillText(`${axes.yLabel} (1/A)`, 0, 0);
+  ctx.restore();
+}
+
+function drawPoleFigureHeatmap(ctx, canvas, poleFigure, cx, cy, radius, psiMax) {
+  const dpr = window.devicePixelRatio || 1;
+  const pixelWidth = canvas.width;
+  const pixelHeight = canvas.height;
+  const cxPx = cx * dpr;
+  const cyPx = cy * dpr;
+  const radiusPx = radius * dpr;
+  const image = ctx.createImageData(pixelWidth, pixelHeight);
+  const data = image.data;
+
+  for (let py = 0; py < pixelHeight; py += 1) {
+    const dy = py + 0.5 - cyPx;
+    for (let px = 0; px < pixelWidth; px += 1) {
+      const dx = px + 0.5 - cxPx;
+      const r = Math.hypot(dx, dy);
+      if (r > radiusPx) continue;
+
+      const phi = (Math.atan2(dy, dx) * 180 / Math.PI + 90 + 360) % 360;
+      const psi = (r / radiusPx) * psiMax;
+      const intensity = samplePoleFigureIntensity(poleFigure, phi, psi);
+      const [red, green, blue] = turboColor(intensity);
+      const offset = (py * pixelWidth + px) * 4;
+      data[offset] = red;
+      data[offset + 1] = green;
+      data[offset + 2] = blue;
+      data[offset + 3] = 255;
+    }
+  }
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.putImageData(image, 0, 0);
   ctx.restore();
 }
 
@@ -1074,6 +1247,45 @@ function displayablePeaks(peaks) {
   return peaks.filter((peak) => (peak.relativeIntensity ?? 0) >= 0.05);
 }
 
+function poleFigureSummary(poleFigure) {
+  if (!poleFigure) return "Pole figure";
+  const hkl = `${poleFigure.h} ${poleFigure.k} ${poleFigure.l}`;
+  if (!poleFigure.accessible) return `Pole figure ${hkl}: inaccessible at this wavelength`;
+  return `Pole figure ${hkl}: d ${poleFigure.d.toFixed(4)} A, 2theta ${poleFigure.braggTwoTheta.toFixed(3)} deg`;
+}
+
+function samplePoleFigureIntensity(poleFigure, phi, psi) {
+  const phiCount = poleFigure.phiCount;
+  const psiCount = poleFigure.psiCount;
+  if (!phiCount || !psiCount) return 0;
+
+  const clampedPsi = clamp(psi, 0, poleFigure.psiMax);
+  const wrappedPhi = ((phi % 360) + 360) % 360;
+  const phiPosition = (wrappedPhi / 360) * phiCount;
+  const psiPosition = (clampedPsi / poleFigure.psiMax) * Math.max(psiCount - 1, 1);
+
+  const phi0 = Math.floor(phiPosition) % phiCount;
+  const phi1 = (phi0 + 1) % phiCount;
+  const psi0 = Math.min(psiCount - 1, Math.floor(psiPosition));
+  const psi1 = Math.min(psiCount - 1, psi0 + 1);
+  const phiFraction = phiPosition - Math.floor(phiPosition);
+  const psiFraction = psiPosition - psi0;
+
+  const v00 = poleFigureCellIntensity(poleFigure, phi0, psi0);
+  const v10 = poleFigureCellIntensity(poleFigure, phi1, psi0);
+  const v01 = poleFigureCellIntensity(poleFigure, phi0, psi1);
+  const v11 = poleFigureCellIntensity(poleFigure, phi1, psi1);
+
+  const top = v00 * (1 - phiFraction) + v10 * phiFraction;
+  const bottom = v01 * (1 - phiFraction) + v11 * phiFraction;
+  return clamp((top * (1 - psiFraction) + bottom * psiFraction) / 100, 0, 1);
+}
+
+function poleFigureCellIntensity(poleFigure, phiIndex, psiIndex) {
+  const index = psiIndex * poleFigure.phiCount + phiIndex;
+  return poleFigure.cells[index]?.relativeIntensity ?? 0;
+}
+
 function isSingleCrystalMode(state) {
   return state.mode === "single-crystal";
 }
@@ -1086,6 +1298,11 @@ function secondaryAngleValue(peak, state) {
 
 function patternTitle(state) {
   if (state.plotView === "reciprocal-space-map") return "Reciprocal-Space Map";
+  if (state.scan === "pole-figure") {
+    if (state.mode === "single-crystal") return "Single-Crystal Pole Figure";
+    if (state.mode === "textured-powder") return "Textured Powder Pole Figure";
+    return "Powder Pole Figure";
+  }
   const scanTitle = scanTitleText(state.scan);
   if (state.mode === "single-crystal") return `Single-Crystal ${scanTitle}`;
   if (state.mode === "textured-powder") return `Textured Powder ${scanTitle}`;
@@ -1093,6 +1310,7 @@ function patternTitle(state) {
 }
 
 function geometryLabel(state) {
+  if (state.scan === "pole-figure") return "selected hkl pole distribution in the sample frame";
   if (state.mode === "single-crystal" && state.scan === "phi-2theta-chi") return "in-plane scan about lab z";
   if (state.mode === "single-crystal" && state.scan === "omega-2theta") return "fixed-omega beam plus oriented reciprocal lattice";
   if (state.mode === "single-crystal" && state.scan === "rocking-curve") return "rocking scan with fixed detector 2theta";
@@ -1129,7 +1347,12 @@ function calculationLabel(state) {
       ? "phi-2theta_chi"
       : state.scan === "rocking-curve"
         ? "rocking curve"
+        : state.scan === "pole-figure"
+          ? "pole figure"
         : "theta-2theta";
+  if (state.scan === "pole-figure") {
+    return `${modeLabel(state.mode)}, ${scan}: hkl ${state.poleFigure.h} ${state.poleFigure.k} ${state.poleFigure.l}, psi max ${state.poleFigure.psiMax} deg`;
+  }
   if (state.mode === "single-crystal" && state.scan === "phi-2theta-chi") return `Single crystal, ${scan}: omega ${state.omega} deg, theta ${state.theta} deg`;
   if (state.scan === "rocking-curve") return `${modeLabel(state.mode)}, ${scan}: detector 2theta ${state.detectorTwoTheta} deg`;
   if (state.scan === "omega-2theta") return `${modeLabel(state.mode)}, ${scan}: omega ${state.omega} deg`;
@@ -1142,18 +1365,21 @@ function scanTitleText(scan) {
   if (scan === "omega-2theta") return "Fixed-Omega 2Theta";
   if (scan === "phi-2theta-chi") return "Phi-2Theta_chi";
   if (scan === "rocking-curve") return "Rocking Curve";
+  if (scan === "pole-figure") return "Pole Figure";
   return "Theta-2Theta";
 }
 
 function scanAxisLabel(scan) {
   if (scan === "phi-2theta-chi") return "2theta_chi";
   if (scan === "rocking-curve") return "omega";
+  if (scan === "pole-figure") return "phi";
   return "2theta";
 }
 
 function secondaryAxisHeader(scan) {
   if (scan === "phi-2theta-chi") return "Phi";
   if (scan === "rocking-curve") return "2theta";
+  if (scan === "pole-figure") return "Psi";
   return "Azim.";
 }
 
@@ -1180,4 +1406,28 @@ function line(ctx, x1, y1, x2, y2) {
   ctx.moveTo(x1, y1);
   ctx.lineTo(x2, y2);
   ctx.stroke();
+}
+
+function turboColor(intensity) {
+  const t = clamp(intensity, 0, 1);
+  const r = 34.61
+    + t * (1172.33
+      + t * (-10793.56
+        + t * (33300.12
+          + t * (-38394.49 + t * 14825.05))));
+  const g = 23.31
+    + t * (557.33
+      + t * (1225.33
+        + t * (-3574.96
+          + t * (1073.77 + t * 707.56))));
+  const b = 27.2
+    + t * (3211.1
+      + t * (-15327.97
+        + t * (27814.0
+          + t * (-22569.18 + t * 6838.66))));
+  return [
+    Math.round(clamp(r, 0, 255)),
+    Math.round(clamp(g, 0, 255)),
+    Math.round(clamp(b, 0, 255))
+  ];
 }

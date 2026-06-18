@@ -38,7 +38,11 @@
           <fieldset>
             <legend>Structure Definition</legend>
             <label class="calculation-summary">Import CIF
-              <input id="cif-input" type="file" accept=".cif,.mcif,.txt,chemical/x-cif">
+              <span class="file-picker">
+                <input id="cif-input" type="file" accept=".cif,.mcif,.txt,chemical/x-cif" hidden>
+                <button id="cif-button" class="primary-button file-button" type="button">Choose CIF</button>
+                <span id="cif-file-name" class="file-name">No file chosen</span>
+              </span>
             </label>
             <label class="calculation-summary">CIF status <output id="cif-status">No CIF loaded</output></label>
             <label class="calculation-summary">CIF symmetry used <output id="cif-symmetry-summary">Manual entry (dropdown space group)</output></label>
@@ -88,6 +92,7 @@ Si 0.25 0.75 0.75</textarea>
                 <option value="omega-2theta">Fixed-omega 2theta</option>
                 <option value="phi-2theta-chi">Phi-2theta_chi</option>
                 <option value="rocking-curve">Rocking curve</option>
+                <option value="pole-figure">Pole figure</option>
               </select>
             </label>
             <label>Plot View
@@ -110,6 +115,10 @@ Si 0.25 0.75 0.75</textarea>
             <label>Omega (deg) <input name="omega" type="number" min="-89" max="89" step="0.1" value="0"></label>
             <label>Theta (deg) <input name="theta" type="number" min="-89" max="89" step="0.1" value="0"></label>
             <label>Detector 2theta (deg) <input name="detectorTwoTheta" type="number" min="0" max="179" step="0.1" value="69.1"></label>
+            <label>Pole h <input name="poleH" type="number" step="1" value="0"></label>
+            <label>Pole k <input name="poleK" type="number" step="1" value="0"></label>
+            <label>Pole l <input name="poleL" type="number" step="1" value="4"></label>
+            <label>Psi max (deg) <input name="polePsiMax" type="number" min="5" max="90" step="1" value="85"></label>
             <label>Peak width <input name="fwhm" type="number" min="0.02" step="0.01" value="0.18"></label>
             <label>Max hkl <input name="maxIndex" type="number" min="1" max="16" step="1" value="8"></label>
             <label>Rocking acceptance <input name="rockingAcceptance" type="number" min="0.01" max="10" step="0.01" value="0.35"></label>

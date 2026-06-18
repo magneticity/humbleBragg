@@ -328,6 +328,9 @@ export function structureFactorMagnitude(atoms, h, k, l, cell) {
 export function simulateXrd(options) {
   const mode = normalizedMode(options.mode);
   const scan = normalizedScan(options);
+  if (scan === "pole-figure") {
+    return simulatePoleFigure({ ...options, mode, scan });
+  }
   if (mode === "single-crystal" && scan === "omega-2theta") {
     return simulateSingleCrystalPattern(options);
   }
@@ -344,6 +347,93 @@ export function simulateXrd(options) {
     return simulateTexturedPolycrystalPattern({ ...options, scan });
   }
   return simulatePowderScanPattern({ ...options, scan });
+}
+
+export function simulatePoleFigure({
+  cell,
+  atoms,
+  wavelength,
+  orientation = {},
+  mode = "powder",
+  lorentzPolarization,
+  rockingAcceptance,
+  poleFigure = {}
+}) {
+  const h = Math.round(poleFigure.h ?? 0);
+  const k = Math.round(poleFigure.k ?? 0);
+  const l = Math.round(poleFigure.l ?? 1);
+  const psiMax = clamp(poleFigure.psiMax ?? 85, 5, 90);
+  const phiCount = 144;
+  const psiCount = Math.max(24, Math.round(psiMax) + 1);
+  const [ar, br, cr] = reciprocalVectors(cell);
+  const gCrystal = add(add(scale(ar, h), scale(br, k)), scale(cr, l));
+  const gLength = length(gCrystal);
+  const d = gLength > 1e-10 ? 1 / gLength : Infinity;
+  const braggTwoTheta = gLength > 1e-10 ? twoThetaFromD(d, wavelength) : null;
+  const sf = structureFactorMagnitude(atoms, h, k, l, cell);
+  const baseIntensity = braggTwoTheta === null ? 0 : correctedIntensity(sf ** 2, braggTwoTheta, { lorentzPolarization });
+  const normalizedModeValue = normalizedMode(mode);
+  const sigma = Math.max((rockingAcceptance ?? 1) / 2.354820045, 0.25);
+  const gDirection = gLength > 1e-10 ? scale(gCrystal, 1 / gLength) : [0, 0, 1];
+  const gLab = normalizedModeValue === "single-crystal" && gLength > 1e-10
+    ? upperHemisphereDirection(scale(rotateVector(gCrystal, orientation), 1 / gLength))
+    : null;
+  const textureStrength = clamp(orientation.texture ?? 0, 0, 1);
+  const cells = [];
+  let maxIntensity = 0;
+
+  for (let psiIndex = 0; psiIndex < psiCount; psiIndex += 1) {
+    const psi = psiCount === 1 ? 0 : (psiMax * psiIndex) / (psiCount - 1);
+    for (let phiIndex = 0; phiIndex < phiCount; phiIndex += 1) {
+      const phi = (360 * phiIndex) / phiCount;
+      const direction = poleDirection(phi, psi);
+      let intensity = 0;
+
+      if (baseIntensity > 1e-10) {
+        if (normalizedModeValue === "single-crystal") {
+          const angularError = Math.acos(clamp(dot(direction, gLab), -1, 1)) / DEG_TO_RAD;
+          intensity = baseIntensity * Math.exp(-0.5 * (angularError / sigma) ** 2);
+        } else if (normalizedModeValue === "textured-powder") {
+          const positiveWeight = orientationDistributionWeight(gDirection, direction, orientation);
+          const negativeWeight = orientationDistributionWeight(gDirection, scale(direction, -1), orientation);
+          const textureWeight = 0.5 * (positiveWeight + negativeWeight);
+          intensity = baseIntensity * ((1 - textureStrength) + textureStrength * textureWeight);
+        } else {
+          intensity = baseIntensity;
+        }
+      }
+
+      maxIntensity = Math.max(maxIntensity, intensity);
+      cells.push({
+        phi,
+        psi,
+        phiIndex,
+        psiIndex,
+        intensity
+      });
+    }
+  }
+
+  for (const cellPoint of cells) {
+    cellPoint.relativeIntensity = maxIntensity > 0 ? 100 * cellPoint.intensity / maxIntensity : 0;
+  }
+
+  return {
+    peaks: [],
+    profile: [],
+    poleFigure: {
+      h,
+      k,
+      l,
+      d,
+      braggTwoTheta,
+      psiMax,
+      phiCount,
+      psiCount,
+      cells,
+      accessible: baseIntensity > 1e-10
+    }
+  };
 }
 
 export function simulateReciprocalMap({ cell, atoms, maxIndex, orientation = null }) {
@@ -1804,6 +1894,20 @@ export function profileFromSamples(samples) {
     x: sample.x,
     y: maxY > 0 ? 100 * sample.y / maxY : 0
   }));
+}
+
+function poleDirection(phiDegrees, psiDegrees) {
+  const phi = phiDegrees * DEG_TO_RAD;
+  const psi = psiDegrees * DEG_TO_RAD;
+  return [
+    Math.sin(psi) * Math.cos(phi),
+    Math.sin(psi) * Math.sin(phi),
+    Math.cos(psi)
+  ];
+}
+
+function upperHemisphereDirection(direction) {
+  return direction[2] < 0 ? scale(direction, -1) : direction;
 }
 
 function sampleRange(min, max, sampleCount) {

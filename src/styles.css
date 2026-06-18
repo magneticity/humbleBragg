@@ -88,6 +88,26 @@ h2 {
   cursor: pointer;
 }
 
+.file-picker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.file-button {
+  min-width: auto;
+  padding: 9px 13px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.file-name {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
 .form-grid {
   display: grid;
   gap: 14px;
@@ -206,6 +226,10 @@ canvas {
 .plot-stage {
   position: relative;
   min-height: 420px;
+}
+
+.plot-stage canvas {
+  height: 420px;
 }
 
 .simulate-overlay {
@@ -550,6 +574,10 @@ body:not([data-mode="single-crystal"]) .single-crystal-only {
 }
 
 body[data-plot-view="reciprocal-space-map"] .table-wrap {
+  display: none;
+}
+
+body[data-scan="pole-figure"] .table-wrap {
   display: none;
 }
 

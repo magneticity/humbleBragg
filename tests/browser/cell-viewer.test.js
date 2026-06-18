@@ -157,6 +157,7 @@ test("CIF import fills cell, structure mode, space group, and atoms", async () =
       await page.goto(BASE_URL, { waitUntil: "networkidle" });
       await page.locator("#cif-input").setInputFiles(path.resolve(__dirname, "../fixtures/simple.cif"));
       await page.waitForFunction(() => document.querySelector("#cif-status")?.textContent.includes("simple.cif: imported 3 atom site"));
+      await page.waitForFunction(() => document.querySelector("#cif-file-name")?.textContent === "simple.cif");
 
       await assertInputValue(page.locator('input[name="a"]'), "3.905");
       await assertInputValue(page.locator('input[name="alpha"]'), "90");
@@ -239,6 +240,12 @@ test("powder disables orientation controls while scan remains selectable", async
       await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Single-Crystal Phi-2Theta_chi");
       await page.waitForFunction(() => document.querySelector("#peak-axis-header")?.textContent === "2theta_chi");
       await page.waitForFunction(() => document.body.dataset.geometryDetectorAzimuth === "29");
+      await page.locator('select[name="scan"]').selectOption("pole-figure");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Single-Crystal Pole Figure");
+      await assertDisabled(page.locator('select[name="plotView"]'), true);
+      await assertDisabled(page.locator('input[name="poleH"]'), false);
+      await assertDisabled(page.locator('input[name="polePsiMax"]'), false);
+      await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Single crystal, pole figure: hkl 0 0 4, psi max 85 deg");
       assert.deepEqual(errors, []);
     } finally {
       await browser.close();
@@ -273,6 +280,48 @@ test("expensive rocking curves can be switched between automatic and on-demand u
       await page.locator('input[name="autoUpdateHeavy"]').check();
       await page.locator('input[name="detectorTwoTheta"]').fill("69.2");
       await page.waitForFunction(() => document.querySelector("#simulate-overlay")?.hidden);
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    server.kill();
+  }
+});
+
+test("switching from pole figure back to theta-2theta redraws a nonblank diffraction plot", async () => {
+  const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
+    stdio: "ignore"
+  });
+
+  try {
+    await waitForServer();
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+      const errors = collectPageErrors(page);
+      await page.goto(BASE_URL, { waitUntil: "networkidle" });
+      await page.locator('select[name="mode"]').selectOption("single-crystal");
+      await page.locator('select[name="scan"]').selectOption("pole-figure");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Single-Crystal Pole Figure");
+      await page.locator('select[name="scan"]').selectOption("theta-2theta");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Single-Crystal Theta-2Theta");
+
+      const plotPixels = await page.evaluate(() => {
+        const canvas = document.querySelector("#pattern-canvas");
+        const ctx = canvas.getContext("2d");
+        const band = ctx.getImageData(70, 40, canvas.width - 120, canvas.height - 120).data;
+        let darkPixels = 0;
+        for (let i = 0; i < band.length; i += 4) {
+          const r = band[i];
+          const g = band[i + 1];
+          const b = band[i + 2];
+          if (r < 120 && g < 130 && b < 150) darkPixels += 1;
+        }
+        return darkPixels;
+      });
+
+      assert.ok(plotPixels > 200, `Expected nonblank plot pixels after leaving pole figure, found ${plotPixels}`);
       assert.deepEqual(errors, []);
     } finally {
       await browser.close();
