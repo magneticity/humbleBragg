@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { latticeVectors } from "./xrd.js?v=20260615-8";
+import { latticeVectors } from "./xrd.js?v=20260618-10";
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -43,7 +43,10 @@ export class GeometryViewer {
 
     const representativePeak = peaks.find((peak) => peak.relativeIntensity > 20) ?? peaks[0];
     const fallbackAngle = ((state.twoThetaMin ?? 10) + (state.twoThetaMax ?? 90)) / 2;
-    const twoTheta = representativePeak?.twoTheta ?? fallbackAngle;
+    const scanValue = representativePeak?.twoTheta ?? fallbackAngle;
+    const detectorTwoTheta = representativePeak?.detectorTwoTheta ?? state.detectorTwoTheta ?? scanValue;
+    const twoTheta = state.scan === "rocking-curve" ? detectorTwoTheta : scanValue;
+    const omega = state.scan === "rocking-curve" ? scanValue : state.omega ?? 0;
     const theta = twoTheta / 2;
     const scale = 2.2;
 
@@ -68,13 +71,15 @@ export class GeometryViewer {
       }
     }
 
-    const { incidentDirection, scatteredDirection } = beamDirections(state, theta, twoTheta);
+    const { incidentDirection, scatteredDirection } = beamDirections(state, theta, twoTheta, omega);
     this.addBeam(incidentDirection.map((value) => -value * scale), [0, 0, 0], "#d45a3a", "incident");
     this.addBeam([0, 0, 0], scatteredDirection.map((value) => value * scale), "#2f5fa8", "scattered");
     this.addDetector(scatteredDirection.map((value) => value * scale), twoTheta);
 
     if (isThetaTwoThetaGeometry(state)) {
       this.addText(`theta ${theta.toFixed(1)} deg`, labToThree([0.2, 0, 0.55]), "#263140", 0.18);
+    } else if (state.scan === "rocking-curve") {
+      this.addText(`omega ${omega.toFixed(1)} deg`, labToThree([0.2, 0, 0.55]), "#263140", 0.18);
     }
     document.body.dataset.geometrySampleOrientation = orientationDatasetValue(state.orientation);
     document.body.dataset.geometrySampleAngle = String(state.orientation.pitch);
@@ -115,6 +120,16 @@ export class GeometryViewer {
           Math.cos(theta) * Math.sin(angle * DEG_TO_RAD) * scale,
           Math.sin(theta) * scale
         ]));
+      }
+      const geometry = new THREE.BufferGeometry().setFromPoints(points);
+      this.content.add(new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: "#9aa4b2" })));
+      return;
+    }
+
+    if (state.scan === "rocking-curve") {
+      for (let omega = state.twoThetaMin ?? -20; omega <= (state.twoThetaMax ?? 20); omega += 2) {
+        const angle = (state.detectorTwoTheta ?? 0) - omega;
+        points.push(labToThree([Math.cos(angle * DEG_TO_RAD) * scale, 0, Math.sin(angle * DEG_TO_RAD) * scale]));
       }
       const geometry = new THREE.BufferGeometry().setFromPoints(points);
       this.content.add(new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: "#9aa4b2" })));
@@ -255,7 +270,7 @@ export class GeometryViewer {
   }
 }
 
-function beamDirections(state, theta, twoTheta) {
+function beamDirections(state, theta, twoTheta, omegaOverride = null) {
   if (state.scan === "phi-2theta-chi") {
     const omega = (state.omega ?? 0) * DEG_TO_RAD;
     const detectorTheta = (state.theta ?? 0) * DEG_TO_RAD;
@@ -267,6 +282,14 @@ function beamDirections(state, theta, twoTheta) {
         Math.cos(detectorTheta) * Math.sin(thetaChi),
         Math.sin(detectorTheta)
       ]
+    };
+  }
+  if (state.scan === "rocking-curve") {
+    const omega = (omegaOverride ?? 0) * DEG_TO_RAD;
+    const angle = twoTheta * DEG_TO_RAD;
+    return {
+      incidentDirection: [Math.cos(omega), 0, -Math.sin(omega)],
+      scatteredDirection: [Math.cos(angle - omega), 0, Math.sin(angle - omega)]
     };
   }
   if (isThetaTwoThetaGeometry(state)) {
@@ -291,7 +314,7 @@ function beamDirections(state, theta, twoTheta) {
 
 function isThetaTwoThetaGeometry(state) {
   if (state.mode === "single-crystal-theta-2theta") return true;
-  return state.scan !== "omega-2theta";
+  return !["omega-2theta", "rocking-curve"].includes(state.scan);
 }
 
 function circlePoints(radius, plane) {

@@ -1,5 +1,5 @@
-import { CellViewer } from "./cell-viewer.js?v=20260615-20";
-import { GeometryViewer } from "./geometry-viewer.js?v=20260615-20";
+import { CellViewer, atomColor } from "./cell-viewer.js?v=20260618-14";
+import { GeometryViewer } from "./geometry-viewer.js?v=20260616-22";
 import {
   crystalliteOrientationSamples,
   energyKeVFromWavelength,
@@ -10,13 +10,17 @@ import {
   simulateReciprocalMap,
   simulateTexturedReciprocalIntensityMap,
   simulateXrd
-} from "./xrd.js?v=20260616-6";
+} from "./xrd.js?v=20260618-10";
 
 const form = document.querySelector("#setup-form");
 const cifInput = document.querySelector("#cif-input");
 const cifStatus = document.querySelector("#cif-status");
 const cifSymmetrySummary = document.querySelector("#cif-symmetry-summary");
 const patternCanvas = document.querySelector("#pattern-canvas");
+const plotStage = document.querySelector(".plot-stage");
+const simulateOverlay = document.querySelector("#simulate-overlay");
+const simulateMessage = document.querySelector("#simulate-message");
+const simulateButton = document.querySelector("#simulate-button");
 const cellViewer = new CellViewer(document.querySelector("#cell-viewer"), { applyOrientation: false });
 const geometryViewer = new GeometryViewer(document.querySelector("#geometry-viewer"));
 const peaksBody = document.querySelector("#peaks-body");
@@ -33,21 +37,26 @@ const expandedAtoms = document.querySelector("#expanded-atoms");
 const atomsLegend = document.querySelector("#atoms-legend");
 const atomsModeNote = document.querySelector("#atoms-mode-note");
 const cellViewNote = document.querySelector("#cell-view-note");
+const cellLegend = document.querySelector("#cell-legend");
 const snapCellView = document.querySelector("#snap-cell-view");
 const crystalOrientationFieldset = document.querySelector("#crystal-orientation-fieldset");
 const rockingAcceptanceInput = form.elements.rockingAcceptance;
 const omegaInput = form.elements.omega;
 const thetaInput = form.elements.theta;
+const detectorTwoThetaInput = form.elements.detectorTwoTheta;
 const textureStrengthInput = form.elements.texture;
 const textureSpreadInput = form.elements.textureSpread;
 const calculationSummary = document.querySelector("#calculation-summary");
 let importedCifSymmetryOperations = null;
 let importedCifRawSpaceGroup = null;
 let texturedRsmCache = null;
+let lastSimulatedStateKey = null;
+let lastSimulatedPayload = null;
 
 form.addEventListener("input", handleFormInput);
 cifInput.addEventListener("change", handleCifInput);
 snapCellView.addEventListener("change", update);
+simulateButton.addEventListener("click", () => update({ forceSimulation: true }));
 update();
 
 function readState() {
@@ -83,6 +92,8 @@ function readState() {
     rockingAcceptance: inputNumber("rockingAcceptance"),
     omega: inputNumber("omega"),
     theta: inputNumber("theta"),
+    detectorTwoTheta: inputNumber("detectorTwoTheta"),
+    autoUpdateHeavy: data.get("autoUpdateHeavy") === "on",
     lorentzPolarization: data.get("lorentzPolarization") === "on",
     orientation: {
       roll: inputNumber("roll"),
@@ -94,42 +105,14 @@ function readState() {
   };
 }
 
-function update() {
+function update({ forceSimulation = false } = {}) {
   try {
     const state = readState();
-    const result = simulateXrd(state);
-    const reciprocalMap = state.plotView === "reciprocal-space-map"
-      ? reciprocalMapForState(state, result)
-      : null;
     document.body.dataset.mode = state.mode;
     document.body.dataset.plotView = state.plotView;
     updateOrientationAvailability(state);
-    if (state.plotView === "reciprocal-space-map") {
-      drawReciprocalMap(patternCanvas, reciprocalMap, state);
-      const fullLabel = state.mode === "powder"
-        ? "powder rings"
-        : state.mode === "textured-powder" && state.scan === "phi-2theta-chi"
-          ? "textured lattice loci"
-        : state.mode === "textured-powder"
-            ? "textured lattice arcs"
-        : state.scan === "phi-2theta-chi"
-          ? "lattice loci"
-          : "lattice reflections";
-      const count = state.rsmContent === "both"
-        ? `${reciprocalMap.accessiblePoints.length} accessible / ${reciprocalMap.fullPoints.length} ${fullLabel}`
-        : state.rsmContent === "accessible-only"
-          ? `${reciprocalMap.accessiblePoints.length} accessible reflections`
-          : `${reciprocalMap.fullPoints.length} ${fullLabel}`;
-      peakCount.textContent = count;
-      peaksBody.innerHTML = "";
-    } else {
-      drawPattern(patternCanvas, result.profile, result.peaks, state);
-      renderPeaks(result.peaks, state);
-      peakCount.textContent = `${result.peaks.length} peaks`;
-    }
     cellViewer.configure(cellViewerOptions());
     cellViewer.update(cellViewerState(state));
-    geometryViewer.update(state, result.peaks);
     dataTitle.textContent = patternTitle(state);
     geometryModeLabel.textContent = geometryLabel(state);
     calculationSummary.textContent = calculationLabel(state);
@@ -140,9 +123,36 @@ function update() {
     beamEnergy.textContent = `${energyKeVFromWavelength(state.wavelength).toFixed(3)} keV`;
     updateStructureText(state);
     updateCifSymmetryText(state);
+    updateCellLegend(state.atoms);
     orientationReadout.textContent = `${state.orientation.roll} / ${state.orientation.pitch} / ${state.orientation.yaw}`;
+
+    const expensive = requiresManualSimulation(state);
+    const stateKey = simulationStateKey(state);
+    if (expensive && !state.autoUpdateHeavy && !forceSimulation && stateKey !== lastSimulatedStateKey) {
+      showPendingSimulation(state);
+      geometryViewer.update(state, []);
+      return;
+    }
+
+    let payload = null;
+    if (lastSimulatedPayload && stateKey === lastSimulatedStateKey) {
+      payload = lastSimulatedPayload;
+    } else {
+      const result = simulateXrd(state);
+      const reciprocalMap = state.plotView === "reciprocal-space-map"
+        ? reciprocalMapForState(state, result)
+        : null;
+      payload = { result, reciprocalMap };
+      lastSimulatedStateKey = stateKey;
+      lastSimulatedPayload = payload;
+    }
+
+    hidePendingSimulation();
+    renderSimulation(state, payload);
+    geometryViewer.update(state, payload.result.peaks);
   } catch (error) {
     console.error(error);
+    hidePendingSimulation();
     peakCount.textContent = error.message;
   }
 }
@@ -154,6 +164,7 @@ function updateOrientationAvailability(state) {
   rockingAcceptanceInput.disabled = state.mode !== "single-crystal";
   omegaInput.disabled = !["omega-2theta", "phi-2theta-chi"].includes(state.scan);
   thetaInput.disabled = state.scan !== "phi-2theta-chi";
+  detectorTwoThetaInput.disabled = state.scan !== "rocking-curve";
   textureStrengthInput.disabled = state.mode !== "textured-powder";
   textureSpreadInput.disabled = state.mode !== "textured-powder";
   if (disabled && snapCellView.checked) {
@@ -162,11 +173,11 @@ function updateOrientationAvailability(state) {
 }
 
 function updateScanText(state) {
-  const label = state.scan === "phi-2theta-chi" ? "2theta_chi" : "2theta";
+  const label = scanAxisLabel(state.scan);
   scanMinLabel.textContent = `${label} min`;
   scanMaxLabel.textContent = `${label} max`;
   peakAxisHeader.textContent = label;
-  secondaryAngleHeader.textContent = state.scan === "phi-2theta-chi" ? "Phi" : "Azim.";
+  secondaryAngleHeader.textContent = secondaryAxisHeader(state.scan);
 }
 
 function updateStructureText(state) {
@@ -257,6 +268,101 @@ function cellViewerOptions() {
     : { applyOrientation: false, enableControls: true, view: "oblique" };
 }
 
+function updateCellLegend(atoms) {
+  const uniqueElements = [...new Set(atoms.map((atom) => atom.element))].sort();
+  cellLegend.innerHTML = uniqueElements
+    .map((element) => `
+      <span class="atom-legend-item">
+        <span class="atom-swatch" style="background:${atomColor(element)}"></span>
+        <span>${element}</span>
+      </span>
+    `)
+    .join("");
+}
+
+function renderSimulation(state, payload) {
+  const { result, reciprocalMap } = payload;
+  if (state.plotView === "reciprocal-space-map") {
+    drawReciprocalMap(patternCanvas, reciprocalMap, state);
+    const fullLabel = state.mode === "powder"
+      ? "powder rings"
+      : state.mode === "textured-powder" && state.scan === "phi-2theta-chi"
+        ? "textured lattice loci"
+      : state.mode === "textured-powder"
+          ? "textured lattice arcs"
+      : state.scan === "phi-2theta-chi"
+        ? "lattice loci"
+        : "lattice reflections";
+    const count = state.rsmContent === "both"
+      ? `${reciprocalMap.accessiblePoints.length} accessible / ${reciprocalMap.fullPoints.length} ${fullLabel}`
+      : state.rsmContent === "accessible-only"
+        ? `${reciprocalMap.accessiblePoints.length} accessible reflections`
+        : `${reciprocalMap.fullPoints.length} ${fullLabel}`;
+    peakCount.textContent = count;
+    peaksBody.innerHTML = "";
+    return;
+  }
+
+  drawPattern(patternCanvas, result.profile, result.peaks, state);
+  const visiblePeaks = displayablePeaks(result.peaks);
+  renderPeaks(visiblePeaks, state);
+  peakCount.textContent = `${visiblePeaks.length} peaks`;
+}
+
+function requiresManualSimulation(state) {
+  return state.scan === "rocking-curve"
+    || (state.plotView === "reciprocal-space-map" && state.mode === "textured-powder");
+}
+
+function showPendingSimulation(state) {
+  plotStage.classList.add("is-pending");
+  simulateOverlay.hidden = false;
+  simulateMessage.textContent = pendingSimulationMessage(state);
+  peakCount.textContent = "Simulation required";
+  peaksBody.innerHTML = "";
+}
+
+function hidePendingSimulation() {
+  plotStage.classList.remove("is-pending");
+  simulateOverlay.hidden = true;
+}
+
+function pendingSimulationMessage(state) {
+  if (state.scan === "rocking-curve") {
+    return "Automatic updates are off for heavy calculations. Adjust the setup, then run the rocking-curve calculation when you're ready.";
+  }
+  if (state.plotView === "reciprocal-space-map" && state.mode === "textured-powder") {
+    return "Automatic updates are off for heavy calculations. Change the texture or scan settings, then simulate the reciprocal-space map.";
+  }
+  return "This calculation updates on demand.";
+}
+
+function simulationStateKey(state) {
+  return JSON.stringify({
+    cell: state.cell,
+    atoms: state.atoms,
+    structureMode: state.structureMode,
+    spaceGroup: state.spaceGroup,
+    mode: state.mode,
+    scan: state.scan,
+    plotView: state.plotView,
+    rsmContent: state.rsmContent,
+    wavelength: state.wavelength,
+    twoThetaMin: state.twoThetaMin,
+    twoThetaMax: state.twoThetaMax,
+    fwhm: state.fwhm,
+    maxIndex: state.maxIndex,
+    rockingAcceptance: state.rockingAcceptance,
+    omega: state.omega,
+    theta: state.theta,
+    detectorTwoTheta: state.detectorTwoTheta,
+    lorentzPolarization: state.lorentzPolarization,
+    orientation: state.orientation,
+    cifSymmetryOperations: importedCifSymmetryOperations,
+    cifSpaceGroup: importedCifRawSpaceGroup
+  });
+}
+
 function drawPattern(canvas, profile, peaks, state) {
   const ctx = resizeCanvasToDisplaySize(canvas);
   const width = canvas.clientWidth;
@@ -317,7 +423,7 @@ function drawPattern(canvas, profile, peaks, state) {
   ctx.font = "20px system-ui";
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
-  ctx.fillText(state.scan === "phi-2theta-chi" ? "2theta_chi" : "2theta", pad.left + plotWidth / 2 - 42, height - 12);
+  ctx.fillText(scanAxisLabel(state.scan), pad.left + plotWidth / 2 - 42, height - 12);
   ctx.save();
   ctx.translate(24, pad.top + plotHeight / 2 + 54);
   ctx.rotate(-Math.PI / 2);
@@ -869,9 +975,9 @@ function qProbeOverlay(state) {
 function qLabForScan(state, twoTheta) {
   return momentumTransferForScan({
     scan: state.scan,
-    twoTheta,
+    twoTheta: state.scan === "rocking-curve" ? state.detectorTwoTheta : twoTheta,
     wavelength: state.wavelength,
-    omega: state.omega,
+    omega: state.scan === "rocking-curve" ? twoTheta : state.omega,
     theta: state.theta
   });
 }
@@ -964,12 +1070,17 @@ function renderPeaks(peaks, state) {
     .join("");
 }
 
+function displayablePeaks(peaks) {
+  return peaks.filter((peak) => (peak.relativeIntensity ?? 0) >= 0.05);
+}
+
 function isSingleCrystalMode(state) {
   return state.mode === "single-crystal";
 }
 
 function secondaryAngleValue(peak, state) {
   if (state.scan === "phi-2theta-chi") return peak.phi?.toFixed(1) ?? "";
+  if (state.scan === "rocking-curve") return (peak.detectorTwoTheta ?? state.detectorTwoTheta).toFixed(1);
   return peak.detectorAzimuth.toFixed(1);
 }
 
@@ -984,9 +1095,11 @@ function patternTitle(state) {
 function geometryLabel(state) {
   if (state.mode === "single-crystal" && state.scan === "phi-2theta-chi") return "in-plane scan about lab z";
   if (state.mode === "single-crystal" && state.scan === "omega-2theta") return "omega-set beam plus oriented reciprocal lattice";
+  if (state.mode === "single-crystal" && state.scan === "rocking-curve") return "rocking scan with fixed detector 2theta";
   if (state.mode === "single-crystal") return "symmetric single-crystal scan in the x-z plane";
   if (state.mode === "textured-powder") return "powder rings weighted by preferred orientation";
   if (state.scan === "omega-2theta") return "ideal powder omega-2theta scan";
+  if (state.scan === "rocking-curve") return "rocking scan through powder or texture ensemble";
   if (state.scan === "phi-2theta-chi") return "ideal powder in-plane scan";
   return "ideal powder theta-2theta scan";
 }
@@ -1010,8 +1123,15 @@ function calculationLabel(state) {
         : `accessible plus ${fullLayerText}`;
     return `Reciprocal-space map: lab ${axes.xLabel}-${axes.yLabel}, ${contentText}, max hkl ${state.maxIndex}`;
   }
-  const scan = state.scan === "omega-2theta" ? "omega-2theta" : state.scan === "phi-2theta-chi" ? "phi-2theta_chi" : "theta-2theta";
+  const scan = state.scan === "omega-2theta"
+    ? "omega-2theta"
+    : state.scan === "phi-2theta-chi"
+      ? "phi-2theta_chi"
+      : state.scan === "rocking-curve"
+        ? "rocking curve"
+        : "theta-2theta";
   if (state.mode === "single-crystal" && state.scan === "phi-2theta-chi") return `Single crystal, ${scan}: omega ${state.omega} deg, theta ${state.theta} deg`;
+  if (state.scan === "rocking-curve") return `${modeLabel(state.mode)}, ${scan}: detector 2theta ${state.detectorTwoTheta} deg`;
   if (state.scan === "omega-2theta") return `${modeLabel(state.mode)}, ${scan}: omega ${state.omega} deg`;
   if (state.mode === "single-crystal") return `Single crystal, ${scan}: orientation plus rocking acceptance`;
   if (state.mode === "textured-powder") return `Textured powder, ${scan}: Gaussian orientation distribution`;
@@ -1021,7 +1141,20 @@ function calculationLabel(state) {
 function scanTitleText(scan) {
   if (scan === "omega-2theta") return "Omega-2Theta";
   if (scan === "phi-2theta-chi") return "Phi-2Theta_chi";
+  if (scan === "rocking-curve") return "Rocking Curve";
   return "Theta-2Theta";
+}
+
+function scanAxisLabel(scan) {
+  if (scan === "phi-2theta-chi") return "2theta_chi";
+  if (scan === "rocking-curve") return "omega";
+  return "2theta";
+}
+
+function secondaryAxisHeader(scan) {
+  if (scan === "phi-2theta-chi") return "Phi";
+  if (scan === "rocking-curve") return "2theta";
+  return "Azim.";
 }
 
 function modeLabel(mode) {

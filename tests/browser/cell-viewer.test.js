@@ -163,6 +163,10 @@ test("CIF import fills cell, structure mode, space group, and atoms", async () =
       assert.equal(await page.locator('select[name="structureMode"]').inputValue(), "asymmetric-unit");
       assert.equal(await page.locator('select[name="spaceGroup"]').inputValue(), "Pm-3m");
       assert.match(await page.locator('textarea[name="atoms"]').inputValue(), /Sr 0 0 0\nTi 0.5 0.5 0.5\nO 0.5 0.5 0/);
+      await page.waitForFunction(() => {
+        const text = document.querySelector("#cell-legend")?.textContent ?? "";
+        return text.includes("Sr") && text.includes("Ti") && text.includes("O");
+      });
       assert.deepEqual(errors, []);
     } finally {
       await browser.close();
@@ -202,7 +206,7 @@ test("powder disables orientation controls while scan remains selectable", async
       await assertDisabled(page.locator('input[name="texture"]'), false);
       await assertDisabled(page.locator('input[name="textureSpread"]'), false);
       await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Textured Powder Theta-2Theta");
-      await assertInputValue(page.locator('input[name="texture"]'), "65");
+      await assertInputValue(page.locator('input[name="texture"]'), "100");
       await assertInputValue(page.locator('input[name="textureSpread"]'), "12");
       await page.locator('select[name="scan"]').selectOption("omega-2theta");
       await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Textured Powder Omega-2Theta");
@@ -215,17 +219,60 @@ test("powder disables orientation controls while scan remains selectable", async
       await assertDisabled(page.locator('input[name="rockingAcceptance"]'), false);
       await assertDisabled(page.locator('input[name="omega"]'), false);
       await assertDisabled(page.locator('input[name="theta"]'), true);
+      await assertDisabled(page.locator('input[name="detectorTwoTheta"]'), true);
       await assertDisabled(page.locator('input[name="texture"]'), true);
       await assertDisabled(page.locator('input[name="textureSpread"]'), true);
       await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Single crystal, omega-2theta: omega 0 deg");
+      await page.locator('select[name="scan"]').selectOption("rocking-curve");
+      await assertDisabled(page.locator('input[name="omega"]'), true);
+      await assertDisabled(page.locator('input[name="theta"]'), true);
+      await assertDisabled(page.locator('input[name="detectorTwoTheta"]'), false);
+      await page.waitForFunction(() => document.querySelector("#peak-axis-header")?.textContent === "omega");
+      await page.waitForFunction(() => document.querySelector("#secondary-angle-header")?.textContent === "2theta");
+      await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Single crystal, rocking curve: detector 2theta 69.1 deg");
       await page.locator('select[name="scan"]').selectOption("phi-2theta-chi");
       await page.locator('input[name="twoThetaMin"]').fill("58");
       await page.locator('input[name="twoThetaMax"]').fill("58");
       await assertDisabled(page.locator('input[name="omega"]'), false);
       await assertDisabled(page.locator('input[name="theta"]'), false);
+      await assertDisabled(page.locator('input[name="detectorTwoTheta"]'), true);
       await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Single-Crystal Phi-2Theta_chi");
       await page.waitForFunction(() => document.querySelector("#peak-axis-header")?.textContent === "2theta_chi");
       await page.waitForFunction(() => document.body.dataset.geometryDetectorAzimuth === "29");
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    server.kill();
+  }
+});
+
+test("expensive rocking curves can be switched between automatic and on-demand updates", async () => {
+  const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
+    stdio: "ignore"
+  });
+
+  try {
+    await waitForServer();
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+      const errors = collectPageErrors(page);
+      await page.goto(BASE_URL, { waitUntil: "networkidle" });
+      await page.locator('select[name="mode"]').selectOption("textured-powder");
+      await page.locator('select[name="scan"]').selectOption("rocking-curve");
+      await page.waitForFunction(() => document.querySelector("#simulate-overlay")?.hidden);
+      await page.locator('input[name="autoUpdateHeavy"]').uncheck();
+      await page.locator('input[name="detectorTwoTheta"]').fill("68.9");
+      await page.waitForFunction(() => !document.querySelector("#simulate-overlay")?.hidden);
+      await page.waitForFunction(() => document.querySelector("#peak-count")?.textContent === "Simulation required");
+      await page.locator("#simulate-button").click();
+      await page.waitForFunction(() => document.querySelector("#simulate-overlay")?.hidden);
+      await page.waitForFunction(() => /peaks$/.test(document.querySelector("#peak-count")?.textContent ?? ""));
+      await page.locator('input[name="autoUpdateHeavy"]').check();
+      await page.locator('input[name="detectorTwoTheta"]').fill("69.2");
+      await page.waitForFunction(() => document.querySelector("#simulate-overlay")?.hidden);
       assert.deepEqual(errors, []);
     } finally {
       await browser.close();

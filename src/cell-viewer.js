@@ -237,7 +237,7 @@ function atomRadius(element) {
   return radii[element] ?? 0.066;
 }
 
-function atomColor(element) {
+export function atomColor(element) {
   const colors = {
     Si: "#7b8798",
     O: "#d45a3a",

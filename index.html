@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>humbleBragg</title>
-    <link rel="stylesheet" href="src/styles.css?v=20260615-20">
+    <link rel="stylesheet" href="src/styles.css?v=20260618-21">
     <script type="importmap">
       {
         "imports": {
@@ -87,6 +87,7 @@ Si 0.25 0.75 0.75</textarea>
                 <option value="theta-2theta">Theta-2theta</option>
                 <option value="omega-2theta">Omega-2theta</option>
                 <option value="phi-2theta-chi">Phi-2theta_chi</option>
+                <option value="rocking-curve">Rocking curve</option>
               </select>
             </label>
             <label>Plot View
@@ -108,11 +109,15 @@ Si 0.25 0.75 0.75</textarea>
             <label><span id="scan-max-label">2theta max</span> <input name="twoThetaMax" type="number" min="-179" max="179" step="0.1" value="90"></label>
             <label>Omega (deg) <input name="omega" type="number" min="-89" max="89" step="0.1" value="0"></label>
             <label>Theta (deg) <input name="theta" type="number" min="-89" max="89" step="0.1" value="0"></label>
+            <label>Detector 2theta (deg) <input name="detectorTwoTheta" type="number" min="0" max="179" step="0.1" value="69.1"></label>
             <label>Peak width <input name="fwhm" type="number" min="0.02" step="0.01" value="0.18"></label>
             <label>Max hkl <input name="maxIndex" type="number" min="1" max="16" step="1" value="8"></label>
             <label>Rocking acceptance <input name="rockingAcceptance" type="number" min="0.01" max="10" step="0.01" value="0.35"></label>
             <label>Corrections
               <span class="checkbox-row"><input name="lorentzPolarization" type="checkbox" checked> Lorentz-polarization</span>
+            </label>
+            <label>Simulation
+              <span class="checkbox-row"><input name="autoUpdateHeavy" type="checkbox" checked> Auto-update heavy calculations</span>
             </label>
             <label class="calculation-summary">Calculation <output id="calculation-summary">Powder theta-2theta</output></label>
           </fieldset>
@@ -138,7 +143,7 @@ Si 0.25 0.75 0.75</textarea>
                 <input data-orientation-value="yaw" name="yaw" type="number" min="-180" max="180" step="1" value="0">
               </span>
             </label>
-            <label>Texture strength (%) <input name="texture" type="range" min="0" max="100" step="1" value="65"></label>
+            <label>Texture strength (%) <input name="texture" type="range" min="0" max="100" step="1" value="100"></label>
             <label>Mosaic spread (deg) <input name="textureSpread" type="number" min="0.1" max="90" step="0.1" value="12"></label>
           </fieldset>
         </form>
@@ -152,7 +157,13 @@ Si 0.25 0.75 0.75</textarea>
           </div>
           <output id="peak-count">0 peaks</output>
         </div>
-        <canvas id="pattern-canvas" width="1200" height="620" aria-label="Simulated XRD pattern"></canvas>
+        <div class="plot-stage">
+          <canvas id="pattern-canvas" width="1200" height="620" aria-label="Simulated XRD pattern"></canvas>
+          <div id="simulate-overlay" class="simulate-overlay" hidden>
+            <p id="simulate-message">This calculation updates on demand.</p>
+            <button id="simulate-button" class="primary-button" type="button">Simulate</button>
+          </div>
+        </div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -193,6 +204,7 @@ Si 0.25 0.75 0.75</textarea>
                 <span class="axis-label label-y">y</span>
                 <span class="axis-label label-z">z</span>
               </div>
+              <div id="cell-legend" class="cell-legend" aria-label="Atom legend"></div>
               <output id="cell-view-note" class="cell-view-note">Drag to inspect the full basis</output>
             </div>
           </section>
@@ -207,6 +219,6 @@ Si 0.25 0.75 0.75</textarea>
       </section>
     </main>
 
-    <script type="module" src="src/app.js?v=20260616-8"></script>
+    <script type="module" src="src/app.js?v=20260618-13"></script>
   </body>
 </html>

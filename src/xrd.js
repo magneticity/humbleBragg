@@ -254,6 +254,15 @@ export function beamDirectionsForScan({
     };
   }
 
+  if (normalized === "rocking-curve") {
+    const omegaRad = omega * DEG_TO_RAD;
+    const detectorTwoThetaRad = twoTheta * DEG_TO_RAD;
+    return {
+      incident: [Math.cos(omegaRad), 0, -Math.sin(omegaRad)],
+      outgoing: [Math.cos(detectorTwoThetaRad - omegaRad), 0, Math.sin(detectorTwoThetaRad - omegaRad)]
+    };
+  }
+
   const thetaRad = (twoTheta * DEG_TO_RAD) / 2;
   return {
     incident: [Math.cos(thetaRad), 0, -Math.sin(thetaRad)],
@@ -321,6 +330,9 @@ export function simulateXrd(options) {
   const scan = normalizedScan(options);
   if (mode === "single-crystal" && scan === "omega-2theta") {
     return simulateSingleCrystalPattern(options);
+  }
+  if (mode === "single-crystal" && scan === "rocking-curve") {
+    return simulateSingleCrystalRockingCurve(options);
   }
   if (mode === "single-crystal" && scan === "phi-2theta-chi") {
     return simulateSingleCrystalInPlanePattern(options);
@@ -524,6 +536,9 @@ export function simulateTexturedPolycrystalPattern(options) {
   }
   if (scan === "omega-2theta") {
     return simulateTexturedFixedIncidentPattern({ ...options, textureStrength });
+  }
+  if (scan === "rocking-curve") {
+    return simulateTexturedRockingCurve({ ...options, textureStrength });
   }
   if (scan === "phi-2theta-chi") {
     return simulateTexturedInPlanePattern({ ...options, textureStrength });
@@ -855,8 +870,204 @@ function texturedPatternFromGroups(groups, twoThetaMin, twoThetaMax, fwhm) {
 
 function simulateSingleCrystalliteForScan(options) {
   if (options.scan === "omega-2theta") return simulateSingleCrystalPattern(options);
+  if (options.scan === "rocking-curve") return simulateSingleCrystalRockingCurve(options);
   if (options.scan === "phi-2theta-chi") return simulateSingleCrystalInPlanePattern(options);
   return simulateSingleCrystalThetaTwoThetaPattern(options);
+}
+
+function simulateTexturedRockingCurve(options) {
+  const {
+    cell,
+    atoms,
+    wavelength,
+    twoThetaMin,
+    twoThetaMax,
+    maxIndex,
+    orientation = {},
+    rockingAcceptance,
+    lorentzPolarization,
+    detectorTwoTheta = 69.1
+  } = options;
+  const textureStrength = clamp(options.textureStrength ?? orientation.texture ?? 0, 0, 1);
+  const [ar, br, cr] = reciprocalVectors(cell);
+  const reflections = [];
+  const qTarget = momentumTransferForScan({
+    scan: "rocking-curve",
+    twoTheta: detectorTwoTheta,
+    omega: 0,
+    wavelength
+  }).qMagnitude;
+  const sigmaDegrees = Math.max((rockingAcceptance ?? 0.35) / 2.354820045, 0.001);
+  const sigmaQ = Math.max(qTarget * Math.sin(sigmaDegrees * DEG_TO_RAD), 1e-6);
+
+  for (let h = -maxIndex; h <= maxIndex; h += 1) {
+    for (let k = -maxIndex; k <= maxIndex; k += 1) {
+      for (let l = -maxIndex; l <= maxIndex; l += 1) {
+        if (h === 0 && k === 0 && l === 0) continue;
+
+        const gCrystal = add(add(scale(ar, h), scale(br, k)), scale(cr, l));
+        const gLength = length(gCrystal);
+        if (gLength < 1e-10) continue;
+
+        const d = 1 / gLength;
+        const sf = structureFactorMagnitude(atoms, h, k, l, cell);
+        const baseIntensity = correctedIntensity(sf ** 2, detectorTwoTheta, { lorentzPolarization });
+        if (baseIntensity < 1e-8) continue;
+
+        reflections.push({
+          h,
+          k,
+          l,
+          d,
+          gLength,
+          gDirection: scale(gCrystal, 1 / gLength),
+          baseIntensity
+        });
+      }
+    }
+  }
+
+  const omegaSamples = sampleRange(twoThetaMin, twoThetaMax, 720);
+  const profileSamples = [];
+  const bestPeaks = new Map();
+
+  for (const omega of omegaSamples) {
+    const q = momentumTransferForScan({
+      scan: "rocking-curve",
+      twoTheta: detectorTwoTheta,
+      omega,
+      wavelength
+    });
+    const qLab = [q.qx, q.qy, q.qz];
+    const qLength = q.qMagnitude;
+    if (qLength < 1e-10) {
+      profileSamples.push({ x: omega, y: 0 });
+      continue;
+    }
+
+    const qDirection = scale(qLab, 1 / qLength);
+    let totalIntensity = 0;
+
+    for (const reflection of reflections) {
+      const radialError = Math.abs(reflection.gLength - qLength);
+      const radialWeight = Math.exp(-0.5 * (radialError / sigmaQ) ** 2);
+      if (radialWeight < 1e-6) continue;
+
+      const textureWeight = orientationDistributionWeight(reflection.gDirection, qDirection, orientation);
+      const orientationWeight = (1 - textureStrength) + textureStrength * textureWeight;
+      const intensity = reflection.baseIntensity * orientationWeight * radialWeight;
+      if (intensity < 1e-10) continue;
+      totalIntensity += intensity;
+
+      const key = `${reflection.h},${reflection.k},${reflection.l}`;
+      const angularError = Math.acos(clamp(dot(reflection.gDirection, qDirection), -1, 1)) / DEG_TO_RAD;
+      const existing = bestPeaks.get(key);
+      if (!existing || intensity > existing.intensity) {
+        bestPeaks.set(key, {
+          h: reflection.h,
+          k: reflection.k,
+          l: reflection.l,
+          d: reflection.d,
+          twoTheta: omega,
+          intensity,
+          relativeIntensity: intensity,
+          multiplicity: 1,
+          angularError,
+          textureWeight,
+          detectorAzimuth: detectorTwoTheta,
+          detectorTwoTheta,
+          component: "texture-weighted"
+        });
+      }
+    }
+
+    profileSamples.push({ x: omega, y: totalIntensity });
+  }
+
+  const peaks = [...bestPeaks.values()].sort((a, b) => a.twoTheta - b.twoTheta || a.angularError - b.angularError);
+  const maxPeakIntensity = Math.max(...peaks.map((peak) => peak.intensity), 1);
+  for (const peak of peaks) {
+    peak.relativeIntensity = 100 * peak.intensity / maxPeakIntensity;
+  }
+
+  return {
+    peaks,
+    profile: profileFromSamples(profileSamples)
+  };
+}
+
+function rockingCurveOrientationSamples(orientation = {}) {
+  const spread = Math.max(orientation.textureSpread ?? 0, 0);
+  const baseMatrix = orientation.matrix ?? orientationMatrix(orientation);
+  if (spread <= 1e-9) {
+    return [{ orientation: { ...orientation, matrix: baseMatrix }, weight: 1 }];
+  }
+
+  if (spread >= 179.9) {
+    return uniformOrientationSamples(orientation, { count: 320 });
+  }
+
+  const sigma = spread;
+  const maxAngle = Math.min(179.9, Math.max(4 * sigma, sigma + 2));
+  const shellCount = rockingCurveShellCount(sigma);
+  const axisCount = rockingCurveAxisCount(sigma);
+  const truncatedCdf = 1 - Math.exp(-0.5 * (maxAngle / sigma) ** 2);
+  const samples = [{
+    orientation: { ...orientation, matrix: baseMatrix },
+    weight: Math.max(0.08, 1 / (shellCount + 1))
+  }];
+  const shellWeight = (1 - samples[0].weight) / shellCount;
+
+  for (let shellIndex = 0; shellIndex < shellCount; shellIndex += 1) {
+    const u = (shellIndex + 0.5) / shellCount;
+    const angle = sigma * Math.sqrt(-2 * Math.log(Math.max(1 - u * truncatedCdf, 1e-12)));
+    for (let axisIndex = 0; axisIndex < axisCount; axisIndex += 1) {
+      const axis = fibonacciSphereDirection(axisIndex + shellIndex * axisCount, shellCount * axisCount);
+      samples.push({
+        orientation: {
+          ...orientation,
+          matrix: multiplyMatrices(axisAngleMatrix(axis, angle), baseMatrix)
+        },
+        weight: shellWeight / axisCount
+      });
+    }
+  }
+
+  return samples;
+}
+
+function rockingCurveShellCount(spread) {
+  if (spread <= 2) return 10;
+  if (spread <= 5) return 12;
+  if (spread <= 12) return 14;
+  if (spread <= 30) return 16;
+  if (spread <= 60) return 18;
+  return 20;
+}
+
+function rockingCurveAxisCount(spread) {
+  if (spread <= 2) return 32;
+  if (spread <= 5) return 36;
+  if (spread <= 12) return 40;
+  if (spread <= 30) return 48;
+  if (spread <= 60) return 56;
+  return 64;
+}
+
+function uniformOrientationSamples(orientation = {}, { count = 96 } = {}) {
+  const samples = [];
+  for (let index = 0; index < count; index += 1) {
+    const axis = fibonacciSphereDirection(index, count);
+    const angle = 360 * (((index * GOLDEN_RATIO_CONJUGATE) % 1 + 1) % 1);
+    samples.push({
+      orientation: {
+        ...orientation,
+        matrix: axisAngleMatrix(axis, angle)
+      },
+      weight: 1
+    });
+  }
+  return samples;
 }
 
 export function crystalliteOrientationSamples(orientation = {}, { density = "simulation" } = {}) {
@@ -922,6 +1133,20 @@ function sphericalSampleAxes() {
   ].map((axis) => scale(axis, 1 / length(axis)));
 }
 
+const GOLDEN_RATIO_CONJUGATE = (Math.sqrt(5) - 1) / 2;
+
+function fibonacciSphereDirection(index, count) {
+  const y = 1 - 2 * ((index + 0.5) / count);
+  const radius = Math.sqrt(Math.max(0, 1 - y * y));
+  const theta = 2 * Math.PI * ((index * GOLDEN_RATIO_CONJUGATE) % 1);
+  return [Math.cos(theta) * radius, y, Math.sin(theta) * radius];
+}
+
+function normalizeVector(vector) {
+  const vectorLength = length(vector);
+  return vectorLength > 1e-12 ? scale(vector, 1 / vectorLength) : [1, 0, 0];
+}
+
 function sphericalDisplaySampleAxes(count = 36) {
   const axes = [];
   const goldenAngle = Math.PI * (3 - Math.sqrt(5));
@@ -985,6 +1210,18 @@ function orientationDistributionWeight(gCrystalDirection, qDirection, orientatio
 
   const preferredMatrix = orientation.matrix ?? orientationMatrix(orientation);
   const baseScatteringMatrix = rotationBetweenVectors(gCrystalDirection, qDirection);
+  if (spread <= 1e-9) {
+    const exactSpinSamples = Math.max(spinSamples * 20, 720);
+    let minMisorientation = Infinity;
+    for (let index = 0; index < exactSpinSamples; index += 1) {
+      const spin = 360 * index / exactSpinSamples;
+      const candidateMatrix = multiplyMatrices(axisAngleMatrix(qDirection, spin), baseScatteringMatrix);
+      const misorientation = rotationAngle(multiplyMatrices(candidateMatrix, transposeMatrix(preferredMatrix)));
+      minMisorientation = Math.min(minMisorientation, misorientation);
+    }
+    return minMisorientation <= 0.25 ? 1 : 0;
+  }
+
   let weight = 0;
   for (let index = 0; index < spinSamples; index += 1) {
     const spin = 360 * index / spinSamples;
@@ -1198,6 +1435,178 @@ export function simulateSingleCrystalPattern({
   };
 }
 
+export function simulateSingleCrystalRockingCurve({
+  cell,
+  atoms,
+  wavelength,
+  twoThetaMin,
+  twoThetaMax,
+  maxIndex,
+  orientation,
+  rockingAcceptance,
+  lorentzPolarization,
+  detectorTwoTheta = 69.1
+}) {
+  return simulateRockingCurveEnsemble({
+    cell,
+    atoms,
+    wavelength,
+    twoThetaMin,
+    twoThetaMax,
+    maxIndex,
+    orientation,
+    rockingAcceptance,
+    lorentzPolarization,
+    detectorTwoTheta,
+    ensemble: [{ orientation, weight: 1, component: "single-crystal" }]
+  });
+}
+
+function simulateRockingCurveEnsemble({
+  cell,
+  atoms,
+  wavelength,
+  twoThetaMin,
+  twoThetaMax,
+  maxIndex,
+  rockingAcceptance,
+  lorentzPolarization,
+  detectorTwoTheta = 69.1,
+  ensemble = []
+}) {
+  const normalizedEnsemble = ensemble.filter((sample) => (sample.weight ?? 0) > 1e-12);
+  if (normalizedEnsemble.length === 0) {
+    return { peaks: [], profile: profileFromSamples(sampleRange(twoThetaMin, twoThetaMax, 720).map((x) => ({ x, y: 0 }))) };
+  }
+
+  const qTarget = momentumTransferForScan({
+    scan: "rocking-curve",
+    twoTheta: detectorTwoTheta,
+    omega: 0,
+    wavelength
+  }).qMagnitude;
+  const sigmaDegrees = Math.max((rockingAcceptance ?? 0.35) / 2.354820045, 0.001);
+  const sigmaQ = Math.max(qTarget * Math.sin(sigmaDegrees * DEG_TO_RAD), 1e-6);
+  const reflectionsBySample = normalizedEnsemble.map((sample) => ({
+    ...sample,
+    reflections: rockingReflectionsForOrientation({
+      cell,
+      atoms,
+      maxIndex,
+      orientation: sample.orientation,
+      detectorTwoTheta,
+      lorentzPolarization
+    })
+  }));
+
+  const samples = sampleRange(twoThetaMin, twoThetaMax, 720);
+  const profileSamples = [];
+  const bestPeaks = new Map();
+
+  for (const omega of samples) {
+    const q = momentumTransferForScan({
+      scan: "rocking-curve",
+      twoTheta: detectorTwoTheta,
+      omega,
+      wavelength
+    });
+    const qLab = [q.qx, q.qy, q.qz];
+    const qLength = q.qMagnitude;
+    if (qLength < 1e-10) {
+      profileSamples.push({ x: omega, y: 0 });
+      continue;
+    }
+
+    const qDirection = scale(qLab, 1 / qLength);
+    let totalIntensity = 0;
+
+    for (const sample of reflectionsBySample) {
+      for (const reflection of sample.reflections) {
+        const vectorError = length(add(reflection.gLab, scale(qLab, -1)));
+        const weight = Math.exp(-0.5 * (vectorError / sigmaQ) ** 2);
+        if (weight < 1e-6) continue;
+
+        const intensity = reflection.baseIntensity * weight * sample.weight;
+        if (intensity < 1e-10) continue;
+        totalIntensity += intensity;
+
+        const key = `${reflection.h},${reflection.k},${reflection.l}`;
+        const angularError = Math.acos(clamp(dot(reflection.gDirection, qDirection), -1, 1)) / DEG_TO_RAD;
+        const existing = bestPeaks.get(key);
+        if (!existing || intensity > existing.intensity) {
+          bestPeaks.set(key, {
+            h: reflection.h,
+            k: reflection.k,
+            l: reflection.l,
+            d: reflection.d,
+            twoTheta: omega,
+            intensity,
+            relativeIntensity: intensity,
+            multiplicity: 1,
+            angularError,
+            detectorAzimuth: detectorTwoTheta,
+            detectorTwoTheta,
+            component: sample.component,
+            crystalliteWeight: sample.weight
+          });
+        }
+      }
+    }
+
+    profileSamples.push({ x: omega, y: totalIntensity });
+  }
+
+  const peaks = [...bestPeaks.values()].sort((a, b) => a.twoTheta - b.twoTheta || a.angularError - b.angularError);
+  const maxIntensity = Math.max(...peaks.map((peak) => peak.intensity), 1);
+  for (const peak of peaks) {
+    peak.relativeIntensity = 100 * peak.intensity / maxIntensity;
+  }
+
+  return {
+    peaks,
+    profile: profileFromSamples(profileSamples)
+  };
+}
+
+function rockingReflectionsForOrientation({
+  cell,
+  atoms,
+  maxIndex,
+  orientation,
+  detectorTwoTheta,
+  lorentzPolarization
+}) {
+  const [ar, br, cr] = reciprocalVectors(cell);
+  const reflections = [];
+
+  for (let h = -maxIndex; h <= maxIndex; h += 1) {
+    for (let k = -maxIndex; k <= maxIndex; k += 1) {
+      for (let l = -maxIndex; l <= maxIndex; l += 1) {
+        if (h === 0 && k === 0 && l === 0) continue;
+        const gCrystal = add(add(scale(ar, h), scale(br, k)), scale(cr, l));
+        const gLab = rotateVector(gCrystal, orientation);
+        const gLength = length(gLab);
+        if (gLength < 1e-10) continue;
+        const d = 1 / gLength;
+        const sf = structureFactorMagnitude(atoms, h, k, l, cell);
+        const baseIntensity = correctedIntensity(sf ** 2, detectorTwoTheta, { lorentzPolarization });
+        if (baseIntensity < 1e-8) continue;
+        reflections.push({
+          h,
+          k,
+          l,
+          d,
+          gLab,
+          gDirection: scale(gLab, 1 / gLength),
+          baseIntensity
+        });
+      }
+    }
+  }
+
+  return reflections;
+}
+
 export function simulateSingleCrystalThetaTwoThetaPattern({
   cell,
   atoms,
@@ -1389,6 +1798,25 @@ export function profileFromPeaks(peaks, min, max, fwhm, points = 1800) {
   }));
 }
 
+export function profileFromSamples(samples) {
+  const maxY = Math.max(...samples.map((sample) => sample.y), 0);
+  return samples.map((sample) => ({
+    x: sample.x,
+    y: maxY > 0 ? 100 * sample.y / maxY : 0
+  }));
+}
+
+function sampleRange(min, max, sampleCount) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return [0];
+  if (Math.abs(max - min) < 1e-9) return [min];
+  const samples = [];
+  for (let index = 0; index < sampleCount; index += 1) {
+    const fraction = index / Math.max(sampleCount - 1, 1);
+    samples.push(min + (max - min) * fraction);
+  }
+  return samples;
+}
+
 export function lorentzPolarizationFactor(twoTheta) {
   const theta = (twoTheta * DEG_TO_RAD) / 2;
   const sinTheta = Math.sin(theta);
@@ -1401,6 +1829,10 @@ export function textureScatteringDirection(twoTheta, geometry = "theta-2theta") 
   const scan = normalizedScan(typeof geometry === "string" ? { scan: geometry } : geometry);
   if (scan === "omega-2theta") {
     return omegaTwoThetaScatteringDirection(twoTheta, typeof geometry === "string" ? 0 : geometry.omega ?? 0);
+  }
+  if (scan === "rocking-curve") {
+    const detectorTwoTheta = typeof geometry === "string" ? twoTheta : geometry.detectorTwoTheta ?? twoTheta;
+    return omegaTwoThetaScatteringDirection(detectorTwoTheta, typeof geometry === "string" ? 0 : geometry.omega ?? 0);
   }
   if (scan === "phi-2theta-chi") {
     const q = momentumTransferForScan({

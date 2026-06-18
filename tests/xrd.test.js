@@ -151,6 +151,19 @@ test("phi-2theta_chi momentum transfer uses omega, theta, and half detector azim
   assert.equal(round(q.qz, 6), 0);
 });
 
+test("rocking-curve momentum transfer uses scanned omega with fixed detector 2theta", () => {
+  const q = momentumTransferForScan({
+    scan: "rocking-curve",
+    twoTheta: 60,
+    wavelength: 1,
+    omega: 30
+  });
+
+  assert.equal(round(q.qx, 6), 0);
+  assert.equal(round(q.qy, 6), 0);
+  assert.equal(round(q.qz, 6), 1);
+});
+
 test("reciprocal-space map returns reciprocal-lattice reflections with normalized intensity", () => {
   const map = simulateReciprocalMap({
     cell: { a: 4, b: 4, c: 4, alpha: 90, beta: 90, gamma: 90 },
@@ -203,6 +216,120 @@ test("Lorentz-polarization correction can be applied to powder intensities", () 
     uncorrected.peaks.map((peak) => round(peak.twoTheta, 4))
   );
   assert.notEqual(round(corrected.peaks[0].intensity, 3), round(uncorrected.peaks[0].intensity, 3));
+});
+
+test("single-crystal rocking curve finds the Si 004 reflection near the expected omega", () => {
+  const result = simulateXrd({
+    mode: "single-crystal",
+    scan: "rocking-curve",
+    cell: { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 },
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    twoThetaMin: 30,
+    twoThetaMax: 40,
+    detectorTwoTheta: 69.13,
+    maxIndex: 8,
+    rockingAcceptance: 0.4,
+    orientation: { roll: 0, pitch: 0, yaw: 0 },
+    lorentzPolarization: false
+  });
+
+  const peak = result.peaks.find((item) => item.h === 0 && item.k === 0 && Math.abs(item.l) === 4);
+  assert.ok(peak, "Expected to find a 004-family rocking-curve peak");
+  assert.ok(Math.abs(peak.twoTheta - 34.565) < 0.5, `Expected omega near 34.565 deg, got ${peak?.twoTheta}`);
+  assert.ok(Math.max(...result.profile.map((point) => point.y)) > 90);
+});
+
+test("textured rocking curve is consistent with a textured theta-2theta peak at the same Bragg angle", () => {
+  const options = {
+    mode: "textured-powder",
+    cell: { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 },
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    maxIndex: 8,
+    fwhm: 0.18,
+    lorentzPolarization: false,
+    orientation: { roll: 0, pitch: 0, yaw: 0, texture: 1, textureSpread: 12 }
+  };
+
+  const thetaTwoTheta = simulateXrd({
+    ...options,
+    scan: "theta-2theta",
+    twoThetaMin: 69.0,
+    twoThetaMax: 69.2
+  });
+  const matchingPeak = thetaTwoTheta.peaks.find((peak) => Math.abs(peak.h) === 0 && Math.abs(peak.k) === 0 && Math.abs(peak.l) === 4);
+  assert.ok(matchingPeak, "Expected a textured theta-2theta 004 peak");
+
+  const rocking = simulateXrd({
+    ...options,
+    scan: "rocking-curve",
+    detectorTwoTheta: matchingPeak.twoTheta,
+    twoThetaMin: matchingPeak.twoTheta / 2 - 2,
+    twoThetaMax: matchingPeak.twoTheta / 2 + 2,
+    rockingAcceptance: 0.35
+  });
+
+  assert.ok(Math.max(...rocking.profile.map((point) => point.y)) > 1, "Expected nonzero rocking-curve intensity at the matched Bragg condition");
+});
+
+test("textured rocking curve preserves off-axis textured theta-2theta peaks", () => {
+  const cell = { a: 12.376, b: 12.376, c: 12.376, alpha: 90, beta: 90, gamma: 90 };
+  const thetaTwoTheta = simulateXrd({
+    mode: "textured-powder",
+    scan: "theta-2theta",
+    cell,
+    atoms: parseAtoms("Y 0.125 0 0.25\nFe 0 0 0\nFe 0.5 0.5 0.5\nO 0.0349 0.0497 0.1518"),
+    wavelength: 1.5406,
+    twoThetaMin: 20,
+    twoThetaMax: 21,
+    maxIndex: 8,
+    fwhm: 0.18,
+    lorentzPolarization: false,
+    orientation: { roll: 0, pitch: 0, yaw: 0, texture: 1, textureSpread: 12 }
+  });
+
+  const peak022 = thetaTwoTheta.peaks.find((peak) => peak.h === 0 && Math.abs(peak.k) === 2 && Math.abs(peak.l) === 2);
+  assert.ok(peak022, "Expected a textured theta-2theta 022-family peak");
+
+  const rocking = simulateXrd({
+    mode: "textured-powder",
+    scan: "rocking-curve",
+    cell,
+    atoms: parseAtoms("Y 0.125 0 0.25\nFe 0 0 0\nFe 0.5 0.5 0.5\nO 0.0349 0.0497 0.1518"),
+    wavelength: 1.5406,
+    detectorTwoTheta: peak022.twoTheta,
+    twoThetaMin: peak022.twoTheta / 2 - 2,
+    twoThetaMax: peak022.twoTheta / 2 + 2,
+    maxIndex: 8,
+    fwhm: 0.18,
+    rockingAcceptance: 0.35,
+    lorentzPolarization: false,
+    orientation: { roll: 0, pitch: 0, yaw: 0, texture: 1, textureSpread: 12 }
+  });
+
+  assert.ok(Math.max(...rocking.profile.map((point) => point.y)) > 1, "Expected nonzero rocking intensity for the off-axis 022 peak");
+});
+
+test("zero mosaic spread retains the perfectly aligned textured rocking-curve peak", () => {
+  const result = simulateXrd({
+    mode: "textured-powder",
+    scan: "rocking-curve",
+    cell: { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 },
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    detectorTwoTheta: 69.13,
+    twoThetaMin: 33,
+    twoThetaMax: 36,
+    maxIndex: 8,
+    fwhm: 0.18,
+    rockingAcceptance: 0.35,
+    lorentzPolarization: false,
+    orientation: { roll: 0, pitch: 0, yaw: 0, texture: 1, textureSpread: 0 }
+  });
+
+  assert.ok(Math.max(...result.profile.map((point) => point.y)) > 1, "Expected a nonzero rocking-curve peak at zero mosaic spread");
+  assert.ok(result.peaks.some((peak) => peak.h === 0 && peak.k === 0 && Math.abs(peak.l) === 4));
 });
 
 test("textured powder uses a deterministic many-crystallites orientation ensemble", () => {
