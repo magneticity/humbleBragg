@@ -177,6 +177,12 @@ label {
   font-weight: 650;
 }
 
+.field-heading {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+
 input,
 select,
 textarea {

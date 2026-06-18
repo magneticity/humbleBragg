@@ -37,13 +37,14 @@
 
           <fieldset>
             <legend>Structure Definition</legend>
-            <label class="calculation-summary">Import CIF
+            <div class="calculation-summary file-field">
+              <span class="field-heading">Import CIF</span>
               <span class="file-picker">
                 <input id="cif-input" class="visually-hidden-file-input" type="file" accept=".cif,.mcif,.txt,chemical/x-cif">
                 <label for="cif-input" id="cif-button" class="primary-button file-button">Choose CIF</label>
                 <span id="cif-file-name" class="file-name">No file chosen</span>
               </span>
-            </label>
+            </div>
             <label class="calculation-summary">CIF status <output id="cif-status">No CIF loaded</output></label>
             <label class="calculation-summary">CIF symmetry used <output id="cif-symmetry-summary">Manual entry (dropdown space group)</output></label>
             <label>Atom Input
