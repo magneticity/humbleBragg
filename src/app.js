@@ -442,6 +442,7 @@ function drawPattern(canvas, profile, peaks, state) {
   }
 
   const xTicks = axisTicks(state.twoThetaMin, state.twoThetaMax, 8);
+  const xTickStep = tickStepFromTicks(xTicks);
   for (const tick of xTicks) {
     const x = pad.left + ((tick - state.twoThetaMin) / (state.twoThetaMax - state.twoThetaMin)) * plotWidth;
     line(ctx, x, pad.top, x, height - pad.bottom);
@@ -475,7 +476,7 @@ function drawPattern(canvas, profile, peaks, state) {
   for (const tick of xTicks) {
     const x = pad.left + ((tick - state.twoThetaMin) / (state.twoThetaMax - state.twoThetaMin)) * plotWidth;
     line(ctx, x, height - pad.bottom, x, height - pad.bottom + 6);
-    ctx.fillText(formatAxisTick(tick), x, height - pad.bottom + 10);
+    ctx.fillText(formatAxisTick(tick, xTickStep), x, height - pad.bottom + 10);
   }
 
   ctx.fillStyle = "#4c5668";
@@ -519,7 +520,9 @@ function drawPoleFigure(canvas, poleFigure, state) {
 
   ctx.strokeStyle = "#d5dbe7";
   ctx.lineWidth = 1;
-  for (const psiTick of axisTicks(0, psiMax, 5)) {
+  const psiTicks = axisTicks(0, psiMax, 5);
+  const psiTickStep = tickStepFromTicks(psiTicks);
+  for (const psiTick of psiTicks) {
     const ringRadius = radius * (psiTick / psiMax);
     ctx.beginPath();
     ctx.arc(cx, cy, ringRadius, 0, Math.PI * 2);
@@ -546,9 +549,9 @@ function drawPoleFigure(canvas, poleFigure, state) {
   }
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
-  for (const psiTick of axisTicks(0, psiMax, 5).filter((value) => value > 0)) {
+  for (const psiTick of psiTicks.filter((value) => value > 0)) {
     const labelPoint = toXY(45, psiTick);
-    ctx.fillText(`${formatAxisTick(psiTick)} deg`, labelPoint.x + 6, labelPoint.y - 4);
+    ctx.fillText(`${formatAxisTick(psiTick, psiTickStep)} deg`, labelPoint.x + 6, labelPoint.y - 4);
   }
 
   ctx.font = "16px system-ui";
@@ -602,6 +605,7 @@ function drawReciprocalMap(canvas, reciprocalMap, state) {
   ctx.strokeStyle = "#d5dbe7";
   ctx.lineWidth = 1;
   const ticks = axisTicks(qMin, qMax, 8);
+  const tickStep = tickStepFromTicks(ticks);
   for (const tick of ticks) {
     const x = qToX(tick);
     const y = qToY(tick);
@@ -636,7 +640,7 @@ function drawReciprocalMap(canvas, reciprocalMap, state) {
   for (const tick of ticks) {
     const x = qToX(tick);
     line(ctx, x, height - pad.bottom, x, height - pad.bottom + 6);
-    ctx.fillText(formatAxisTick(tick), x, height - pad.bottom + 10);
+    ctx.fillText(formatAxisTick(tick, tickStep), x, height - pad.bottom + 10);
   }
 
   ctx.textAlign = "right";
@@ -644,7 +648,7 @@ function drawReciprocalMap(canvas, reciprocalMap, state) {
   for (const tick of ticks) {
     const y = qToY(tick);
     line(ctx, pad.left - 6, y, pad.left, y);
-    ctx.fillText(formatAxisTick(tick), pad.left - 10, y);
+    ctx.fillText(formatAxisTick(tick, tickStep), pad.left - 10, y);
   }
 
   ctx.fillStyle = "#4c5668";
@@ -1205,8 +1209,38 @@ function roundAxisTick(value) {
   return Math.abs(value) < 1e-10 ? 0 : Number(value.toFixed(10));
 }
 
-function formatAxisTick(value) {
-  return Math.abs(value) >= 10 || Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1);
+function formatAxisTick(value, step = null) {
+  const decimals = step === null ? defaultTickDecimals(value) : tickDecimals(step);
+  return value
+    .toFixed(decimals)
+    .replace(/\.0+$/, "")
+    .replace(/(\.\d*?)0+$/, "$1");
+}
+
+function tickStepFromTicks(ticks) {
+  if (!Array.isArray(ticks) || ticks.length < 2) return null;
+  let minStep = Infinity;
+  for (let index = 1; index < ticks.length; index += 1) {
+    const step = Math.abs(ticks[index] - ticks[index - 1]);
+    if (step > 1e-9) minStep = Math.min(minStep, step);
+  }
+  return Number.isFinite(minStep) ? minStep : null;
+}
+
+function tickDecimals(step) {
+  if (!Number.isFinite(step) || step <= 0) return 0;
+  let decimals = 0;
+  let scaled = step;
+  while (decimals < 4 && Math.abs(Math.round(scaled) - scaled) > 1e-6) {
+    decimals += 1;
+    scaled *= 10;
+  }
+  return decimals;
+}
+
+function defaultTickDecimals(value) {
+  if (Number.isInteger(value)) return 0;
+  return Math.abs(value) >= 10 ? 1 : 2;
 }
 
 function resizeCanvasToDisplaySize(canvas) {
