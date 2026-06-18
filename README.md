@@ -49,6 +49,22 @@ Then visit `http://127.0.0.1:8000/`.
 npm test
 ```
 
+## Deploy
+
+For Cloudflare Pages, build a static deployment bundle:
+
+```sh
+npm run build
+```
+
+This writes a deployable site to `dist/`.
+
+Recommended Cloudflare Pages settings:
+
+- Framework preset: `None`
+- Build command: `npm run build`
+- Build output directory: `dist`
+
 ## Current Scope
 
 This version models kinematic XRD peak positions from a triclinic unit cell and estimates relative intensities from a structure factor. Atomic scattering uses neutral-atom form factors for H through U, interpolated over `sin(theta) / lambda`, with optional isotropic `B`, manual `f'`, and manual `f''` terms. A Lorentz-polarization correction can also be toggled for simulated pattern intensities. Intensities are still best treated as qualitative development output rather than quantitative refinement.
