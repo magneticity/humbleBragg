@@ -1,30 +1,14 @@
 export function buildCodSearchPlans(query) {
-  const normalized = query.trim();
-  if (!normalized) return [];
-
-  const plans = [];
-  if (looksLikeFormula(normalized)) {
-    plans.push({
-      mode: "formula",
-      body: { formula: normalized, submit: "Search" }
-    });
-  }
-
-  const [text1, text2] = splitTextQuery(normalized);
-  if (text1) {
-    plans.push({
-      mode: "text",
-      body: { text1, text2, submit: "Search" }
-    });
-  }
-
-  const seen = new Set();
-  return plans.filter((plan) => {
-    const key = JSON.stringify(plan);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const formula = normalizeFormulaQuery(query);
+  return [{
+    mode: "formula",
+    body: { formula: formula.hillSpaced, submit: "Search" },
+    normalizedFormulaKey: formula.key
+  }, {
+    mode: "formula",
+    body: { formula: formula.hillCompact, submit: "Search" },
+    normalizedFormulaKey: formula.key
+  }];
 }
 
 export function parseCodSearchResults(html, { limit = 12 } = {}) {
@@ -66,6 +50,27 @@ export function parseCodSearchResults(html, { limit = 12 } = {}) {
   return results;
 }
 
+export function normalizeFormulaQuery(query) {
+  const composition = parseFormulaComposition(query);
+  const normalized = reduceComposition(composition);
+  return {
+    composition: normalized,
+    key: normalizedFormulaKey(normalized),
+    hillSpaced: formatHillFormula(normalized, { spaced: true }),
+    hillCompact: formatHillFormula(normalized, { spaced: false })
+  };
+}
+
+export function filterCodResultsByFormula(results, formulaKey) {
+  return results.filter((result) => {
+    try {
+      return normalizedFormulaKey(reduceComposition(parseFormulaComposition(result.formula))) === formulaKey;
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function cleanHtmlText(html) {
   return decodeHtmlEntities(
     html
@@ -74,19 +79,6 @@ export function cleanHtmlText(html) {
       .replace(/\s+/g, " ")
       .trim()
   );
-}
-
-function splitTextQuery(query) {
-  const words = query.split(/\s+/).filter(Boolean);
-  if (words.length === 0) return ["", ""];
-  if (words.length === 1) return [words[0], ""];
-  return [words[0], words[1]];
-}
-
-function looksLikeFormula(query) {
-  if (/\s/.test(query)) return false;
-  if (/[^A-Za-z0-9().+\-]/.test(query)) return false;
-  return /[A-Z]/.test(query) && /[a-z0-9]/.test(query);
 }
 
 function splitHtmlLines(html) {
@@ -114,4 +106,120 @@ function decodeHtmlEntities(text) {
     .replace(/&gt;/g, ">")
     .replace(/&#(\d+);/g, (_, codePoint) => String.fromCodePoint(Number(codePoint)))
     .replace(/&#x([0-9a-f]+);/gi, (_, codePoint) => String.fromCodePoint(parseInt(codePoint, 16)));
+}
+
+function parseFormulaComposition(formula) {
+  const cleaned = String(formula ?? "").trim().replace(/\s+/g, "");
+  if (!cleaned) {
+    throw new Error("Enter a chemical formula such as Y3 Fe5 O12.");
+  }
+  if (/[^A-Za-z0-9.+-]/.test(cleaned)) {
+    throw new Error("Formula search accepts element symbols and numeric stoichiometries only.");
+  }
+
+  const composition = new Map();
+  const tokenPattern = /([A-Z][a-z]?)(\d+(?:\.\d+)?|\.\d+)?/g;
+  let parsedLength = 0;
+  let match = null;
+  while ((match = tokenPattern.exec(cleaned)) !== null) {
+    if (match.index !== parsedLength) {
+      throw new Error(`Could not parse formula near "${cleaned.slice(parsedLength)}".`);
+    }
+    parsedLength += match[0].length;
+    const element = match[1];
+    const countText = match[2] ?? "1";
+    const fraction = decimalStringToFraction(countText);
+    const existing = composition.get(element) ?? { numerator: 0, denominator: 1 };
+    composition.set(element, addFractions(existing, fraction));
+  }
+
+  if (parsedLength !== cleaned.length || composition.size === 0) {
+    throw new Error(`Could not parse formula "${formula}".`);
+  }
+
+  return composition;
+}
+
+function reduceComposition(composition) {
+  const denominators = [...composition.values()].map((value) => value.denominator);
+  const commonDenominator = denominators.reduce((acc, value) => lcm(acc, value), 1);
+  const integerCounts = [...composition.entries()].map(([element, value]) => ({
+    element,
+    count: (value.numerator * commonDenominator) / value.denominator
+  }));
+  const divisor = integerCounts.reduce((acc, entry) => gcd(acc, Math.abs(entry.count)), 0) || 1;
+  const reduced = integerCounts
+    .map((entry) => ({ element: entry.element, count: entry.count / divisor }));
+  const hasCarbon = compositionHasCarbon(reduced);
+  return reduced.sort((left, right) => {
+    const leftRank = hillOrderRank(left.element, hasCarbon);
+    const rightRank = hillOrderRank(right.element, hasCarbon);
+    return leftRank - rightRank || left.element.localeCompare(right.element);
+  });
+}
+
+function normalizedFormulaKey(composition) {
+  return composition.map((entry) => `${entry.element}:${entry.count}`).join("|");
+}
+
+function formatHillFormula(composition, { spaced = true } = {}) {
+  return composition
+    .map((entry) => `${entry.element}${entry.count === 1 ? "" : entry.count}`)
+    .join(spaced ? " " : "");
+}
+
+function compositionHasCarbon(composition) {
+  return composition.some((entry) => entry.element === "C");
+}
+
+function hillOrderRank(element, hasCarbon) {
+  if (hasCarbon) {
+    if (element === "C") return 0;
+    if (element === "H") return 1;
+    return 2;
+  }
+  return 0;
+}
+
+function decimalStringToFraction(value) {
+  const text = String(value);
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) {
+    throw new Error(`Invalid stoichiometry "${value}".`);
+  }
+  const [integerPart, fractionalPart = ""] = text.split(".");
+  const digits = fractionalPart.length;
+  const denominator = 10 ** digits;
+  const numerator = Number((integerPart || "0") + fractionalPart);
+  return simplifyFraction({ numerator, denominator });
+}
+
+function addFractions(left, right) {
+  return simplifyFraction({
+    numerator: left.numerator * right.denominator + right.numerator * left.denominator,
+    denominator: left.denominator * right.denominator
+  });
+}
+
+function simplifyFraction(fraction) {
+  const divisor = gcd(Math.abs(fraction.numerator), Math.abs(fraction.denominator)) || 1;
+  return {
+    numerator: fraction.numerator / divisor,
+    denominator: fraction.denominator / divisor
+  };
+}
+
+function gcd(left, right) {
+  let a = Math.abs(left);
+  let b = Math.abs(right);
+  while (b !== 0) {
+    const next = a % b;
+    a = b;
+    b = next;
+  }
+  return a;
+}
+
+function lcm(left, right) {
+  if (left === 0 || right === 0) return 0;
+  return Math.abs(left * right) / gcd(left, right);
 }

@@ -1,4 +1,4 @@
-import { buildCodSearchPlans, parseCodSearchResults } from "../../src/cod-search.js";
+import { buildCodSearchPlans, filterCodResultsByFormula, normalizeFormulaQuery, parseCodSearchResults } from "../../src/cod-search.js";
 
 const COD_RESULT_URL = "https://www.crystallography.net/cod/result.php";
 
@@ -19,9 +19,10 @@ export async function onRequestGet(context) {
   }
 
   const plans = buildCodSearchPlans(query);
+  const normalizedFormula = normalizeFormulaQuery(query);
   const results = [];
   const seen = new Set();
-  const searchedModes = [];
+  const searchedFormulas = [];
 
   for (const plan of plans) {
     const body = new URLSearchParams(plan.body);
@@ -43,9 +44,12 @@ export async function onRequestGet(context) {
       );
     }
 
-    searchedModes.push(plan.mode);
+    searchedFormulas.push(plan.body.formula);
     const html = await response.text();
-    const parsed = parseCodSearchResults(html, { limit });
+    const parsed = filterCodResultsByFormula(
+      parseCodSearchResults(html, { limit: Math.max(limit * 4, limit) }),
+      normalizedFormula.key
+    );
     for (const result of parsed) {
       if (seen.has(result.id)) continue;
       seen.add(result.id);
@@ -57,7 +61,8 @@ export async function onRequestGet(context) {
 
   return json({
     query,
-    searchedModes,
+    normalizedFormula: normalizedFormula.hillSpaced,
+    searchedFormulas,
     license: "COD data are dedicated to the public domain under CC0.",
     results
   });

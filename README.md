@@ -67,7 +67,7 @@ Recommended Cloudflare Pages settings:
 
 The repository also includes Cloudflare Pages Functions in `functions/` for COD-backed CIF search and import. When you deploy from Git on Pages, Cloudflare will pick these up automatically alongside the static `dist/` output. The app uses:
 
-- `GET /api/cod-search?q=...` for formula/name search
+- `GET /api/cod-search?q=...` for formula-only search
 - `GET /api/cod-cif?id=...` to fetch a selected CIF by COD id
 
 If you run the app with a plain static server such as `python3 -m http.server`, the main simulator still works, but the COD search buttons will report that the backend is unavailable on that host.

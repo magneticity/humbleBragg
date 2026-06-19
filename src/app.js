@@ -11,7 +11,7 @@ import {
   simulateReciprocalMap,
   simulateTexturedReciprocalIntensityMap,
   simulateXrd
-} from "./xrd.js?v=20260619-3";
+} from "./xrd.js?v=20260619-4";
 
 const form = document.querySelector("#setup-form");
 const cifInput = document.querySelector("#cif-input");
@@ -295,7 +295,7 @@ async function handleCifInput(event) {
 async function handleCodSearch() {
   const query = codQueryInput.value.trim();
   if (!query) {
-    codSearchStatus.textContent = "Enter a formula or name.";
+    codSearchStatus.textContent = "Enter a chemical formula.";
     codResults.hidden = true;
     codResults.innerHTML = "";
     return;
@@ -314,10 +314,10 @@ async function handleCodSearch() {
     const payload = await response.json();
     const results = Array.isArray(payload.results) ? payload.results : [];
     if (results.length === 0) {
-      codSearchStatus.textContent = "No COD matches found.";
+      codSearchStatus.textContent = `No COD matches found for ${payload.normalizedFormula ?? query}.`;
       return;
     }
-    codSearchStatus.textContent = `${results.length} COD match${results.length === 1 ? "" : "es"} found`;
+    codSearchStatus.textContent = `${results.length} COD match${results.length === 1 ? "" : "es"} found for ${payload.normalizedFormula ?? query}`;
     renderCodResults(results);
   } catch (error) {
     codSearchStatus.textContent = error.message;

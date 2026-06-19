@@ -1,15 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCodSearchPlans, parseCodSearchResults } from "../src/cod-search.js";
+import { buildCodSearchPlans, filterCodResultsByFormula, normalizeFormulaQuery, parseCodSearchResults } from "../src/cod-search.js";
 
-test("COD search plan uses formula mode for formula-like queries and text mode otherwise", () => {
-  assert.deepEqual(buildCodSearchPlans("Fe2O3"), [
-    { mode: "formula", body: { formula: "Fe2O3", submit: "Search" } },
-    { mode: "text", body: { text1: "Fe2O3", text2: "", submit: "Search" } }
+test("COD search plans normalize formulas and preserve equivalent stoichiometry", () => {
+  assert.deepEqual(buildCodSearchPlans("Y0.15 Fe0.25 O0.6"), [
+    { mode: "formula", body: { formula: "Fe5 O12 Y3", submit: "Search" }, normalizedFormulaKey: "Fe:5|O:12|Y:3" },
+    { mode: "formula", body: { formula: "Fe5O12Y3", submit: "Search" }, normalizedFormulaKey: "Fe:5|O:12|Y:3" }
   ]);
-  assert.deepEqual(buildCodSearchPlans("yttrium iron"), [
-    { mode: "text", body: { text1: "yttrium", text2: "iron", submit: "Search" } }
-  ]);
+  assert.deepEqual(normalizeFormulaQuery("Y3 Fe5 O12"), normalizeFormulaQuery("Y0.15 Fe0.25 O0.6"));
 });
 
 test("COD search result parser extracts ids, CIF links, and metadata rows", () => {
@@ -46,4 +44,16 @@ test("COD search result parser extracts ids, CIF links, and metadata rows", () =
     citation: "Journal of Solid State Chemistry",
     bibliography: "Er Rakho, L; Michel, C Y Ba Cu Fe O~5+d~ Journal of Solid State Chemistry"
   });
+});
+
+test("COD search result filtering keeps only exact reduced-composition matches", () => {
+  const query = normalizeFormulaQuery("Y3 Fe5 O12");
+  const filtered = filterCodResultsByFormula([
+    { id: "1", formula: "Fe5 O12 Y3" },
+    { id: "2", formula: "Fe10 O24 Y6" },
+    { id: "3", formula: "Fe2 O3" },
+    { id: "4", formula: "Y0.15 Fe0.25 O0.6" }
+  ], query.key);
+
+  assert.deepEqual(filtered.map((result) => result.id), ["1", "2", "4"]);
 });
