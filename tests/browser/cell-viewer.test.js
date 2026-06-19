@@ -24,6 +24,9 @@ test("3D unit-cell viewer mounts and renders nonblank WebGL pixels", async () =>
       await page.locator("#cell-viewer canvas").waitFor({ state: "visible" });
       await page.locator("#geometry-viewer canvas").waitFor({ state: "visible" });
       await assertCursor(page.locator("#cell-viewer"), "grab");
+      await page.locator("#show-complete-cell").check();
+      await assertDisabled(page.locator("#show-complete-cell"), false);
+      await page.locator("#show-complete-cell").uncheck();
       await page.locator('select[name="mode"]').selectOption("single-crystal");
       await page.locator('select[name="scan"]').selectOption("theta-2theta");
       await page.locator("#snap-cell-view").check();

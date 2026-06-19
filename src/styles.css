@@ -351,6 +351,14 @@ canvas {
   font-weight: 750;
 }
 
+.inline-toggle-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .inline-toggle input,
 .checkbox-row input {
   width: auto;

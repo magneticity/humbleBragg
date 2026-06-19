@@ -1,4 +1,4 @@
-import { FORM_FACTOR_S_GRID, FORM_FACTOR_TABLE } from "./form-factor-data.js?v=20260618-2";
+import { FORM_FACTOR_S_GRID, FORM_FACTOR_TABLE } from "./form-factor-data.js?v=20260619-1";
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -362,23 +362,25 @@ export function simulatePoleFigure({
   const h = Math.round(poleFigure.h ?? 0);
   const k = Math.round(poleFigure.k ?? 0);
   const l = Math.round(poleFigure.l ?? 1);
-  const psiMax = clamp(poleFigure.psiMax ?? 85, 5, 90);
+  const requestedPsiMax = Number.isFinite(poleFigure.requestedPsiMax) ? poleFigure.requestedPsiMax : (poleFigure.psiMax ?? 85);
+  const psiMax = clamp(poleFigure.psiMax ?? 85, 0, 90);
   const phiCount = 144;
   const psiCount = Math.max(24, Math.round(psiMax) + 1);
-  const [ar, br, cr] = reciprocalVectors(cell);
-  const gCrystal = add(add(scale(ar, h), scale(br, k)), scale(cr, l));
-  const gLength = length(gCrystal);
-  const d = gLength > 1e-10 ? 1 / gLength : Infinity;
-  const braggTwoTheta = gLength > 1e-10 ? twoThetaFromD(d, wavelength) : null;
-  const sf = structureFactorMagnitude(atoms, h, k, l, cell);
-  const baseIntensity = braggTwoTheta === null ? 0 : correctedIntensity(sf ** 2, braggTwoTheta, { lorentzPolarization });
   const normalizedModeValue = normalizedMode(mode);
   const sigma = Math.max((rockingAcceptance ?? 1) / 2.354820045, 0.25);
-  const gDirection = gLength > 1e-10 ? scale(gCrystal, 1 / gLength) : [0, 0, 1];
-  const gLab = normalizedModeValue === "single-crystal" && gLength > 1e-10
-    ? upperHemisphereDirection(scale(rotateVector(gCrystal, orientation), 1 / gLength))
-    : null;
   const textureStrength = clamp(orientation.texture ?? 0, 0, 1);
+  const familyReflections = poleFigureFamilyReflections({
+    cell,
+    atoms,
+    wavelength,
+    lorentzPolarization,
+    orientation,
+    h,
+    k,
+    l,
+    mode: normalizedModeValue
+  });
+  const referenceReflection = familyReflections[0] ?? null;
   const cells = [];
   let maxIntensity = 0;
 
@@ -389,17 +391,18 @@ export function simulatePoleFigure({
       const direction = poleDirection(phi, psi);
       let intensity = 0;
 
-      if (baseIntensity > 1e-10) {
+      for (const reflection of familyReflections) {
+        if (reflection.baseIntensity <= 1e-10) continue;
         if (normalizedModeValue === "single-crystal") {
-          const angularError = Math.acos(clamp(dot(direction, gLab), -1, 1)) / DEG_TO_RAD;
-          intensity = baseIntensity * Math.exp(-0.5 * (angularError / sigma) ** 2);
+          const angularError = Math.acos(clamp(dot(direction, reflection.gLab), -1, 1)) / DEG_TO_RAD;
+          intensity += reflection.baseIntensity * Math.exp(-0.5 * (angularError / sigma) ** 2);
         } else if (normalizedModeValue === "textured-powder") {
-          const positiveWeight = orientationDistributionWeight(gDirection, direction, orientation);
-          const negativeWeight = orientationDistributionWeight(gDirection, scale(direction, -1), orientation);
+          const positiveWeight = orientationDistributionWeight(reflection.gDirection, direction, orientation);
+          const negativeWeight = orientationDistributionWeight(reflection.gDirection, scale(direction, -1), orientation);
           const textureWeight = 0.5 * (positiveWeight + negativeWeight);
-          intensity = baseIntensity * ((1 - textureStrength) + textureStrength * textureWeight);
+          intensity += reflection.baseIntensity * ((1 - textureStrength) + textureStrength * textureWeight);
         } else {
-          intensity = baseIntensity;
+          intensity += reflection.baseIntensity;
         }
       }
 
@@ -425,13 +428,17 @@ export function simulatePoleFigure({
       h,
       k,
       l,
-      d,
-      braggTwoTheta,
+      d: referenceReflection?.d ?? Infinity,
+      braggTwoTheta: referenceReflection?.braggTwoTheta ?? null,
       psiMax,
+      requestedPsiMax,
       phiCount,
       psiCount,
       cells,
-      accessible: baseIntensity > 1e-10
+      accessible: familyReflections.some((reflection) => reflection.baseIntensity > 1e-10),
+      familyCount: familyReflections.length,
+      familyMode: familyReflections.length > 1 ? "family" : "single",
+      psiClamped: requestedPsiMax > psiMax + 1e-9
     }
   };
 }
@@ -1908,6 +1915,106 @@ function poleDirection(phiDegrees, psiDegrees) {
 
 function upperHemisphereDirection(direction) {
   return direction[2] < 0 ? scale(direction, -1) : direction;
+}
+
+function poleFigureFamilyReflections({
+  cell,
+  atoms,
+  wavelength,
+  lorentzPolarization,
+  orientation,
+  h,
+  k,
+  l,
+  mode
+}) {
+  const candidates = isApproximatelyCubicCell(cell)
+    ? cubicFamilyIndices(h, k, l)
+    : [{ h, k, l }];
+  const [ar, br, cr] = reciprocalVectors(cell);
+  const reflections = [];
+  const seenDirections = new Set();
+
+  for (const indices of candidates) {
+    const gCrystal = add(add(scale(ar, indices.h), scale(br, indices.k)), scale(cr, indices.l));
+    const gLength = length(gCrystal);
+    if (gLength <= 1e-10) continue;
+    const d = 1 / gLength;
+    const braggTwoTheta = twoThetaFromD(d, wavelength);
+    const sf = structureFactorMagnitude(atoms, indices.h, indices.k, indices.l, cell);
+    const baseIntensity = braggTwoTheta === null ? 0 : correctedIntensity(sf ** 2, braggTwoTheta, { lorentzPolarization });
+    const gDirection = scale(gCrystal, 1 / gLength);
+    const poleDirection = mode === "single-crystal"
+      ? upperHemisphereDirection(scale(rotateVector(gCrystal, orientation), 1 / gLength))
+      : upperHemisphereDirection(gDirection);
+    const key = poleDirection.map((value) => value.toFixed(6)).join("|");
+    if (seenDirections.has(key)) continue;
+    seenDirections.add(key);
+    reflections.push({
+      ...indices,
+      d,
+      braggTwoTheta,
+      baseIntensity,
+      gDirection,
+      gLab: poleDirection
+    });
+  }
+
+  reflections.sort((left, right) => canonicalScore(left.h, left.k, left.l) - canonicalScore(right.h, right.k, right.l));
+  return reflections;
+}
+
+function isApproximatelyCubicCell(cell) {
+  const lengths = [cell.a, cell.b, cell.c];
+  const mean = lengths.reduce((sum, value) => sum + value, 0) / lengths.length;
+  const equalLengths = lengths.every((value) => Math.abs(value - mean) <= Math.max(1e-6, mean * 1e-3));
+  const rightAngles = [cell.alpha, cell.beta, cell.gamma].every((value) => Math.abs(value - 90) <= 0.1);
+  return equalLengths && rightAngles;
+}
+
+function cubicFamilyIndices(h, k, l) {
+  const values = [Math.abs(h), Math.abs(k), Math.abs(l)];
+  const permutations = uniquePermutations(values);
+  const seen = new Set();
+  const family = [];
+  for (const permutation of permutations) {
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const candidate = {
+            h: permutation[0] * sx,
+            k: permutation[1] * sy,
+            l: permutation[2] * sz
+          };
+          const key = `${candidate.h},${candidate.k},${candidate.l}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          family.push(candidate);
+        }
+      }
+    }
+  }
+  return family;
+}
+
+function uniquePermutations(values) {
+  const results = [];
+  const seen = new Set();
+  const permute = (prefix, remaining) => {
+    if (remaining.length === 0) {
+      const key = prefix.join(",");
+      if (!seen.has(key)) {
+        seen.add(key);
+        results.push(prefix);
+      }
+      return;
+    }
+    for (let index = 0; index < remaining.length; index += 1) {
+      permute([...prefix, remaining[index]], remaining.filter((_, remainingIndex) => remainingIndex !== index));
+    }
+  };
+  permute([], values);
+  return results;
 }
 
 function sampleRange(min, max, sampleCount) {

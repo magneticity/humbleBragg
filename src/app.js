@@ -1,5 +1,5 @@
-import { CellViewer, atomColor } from "./cell-viewer.js?v=20260618-15";
-import { GeometryViewer } from "./geometry-viewer.js?v=20260618-23";
+import { CellViewer, atomColor } from "./cell-viewer.js?v=20260619-1";
+import { GeometryViewer } from "./geometry-viewer.js?v=20260619-1";
 import {
   crystalliteOrientationSamples,
   energyKeVFromWavelength,
@@ -10,7 +10,7 @@ import {
   simulateReciprocalMap,
   simulateTexturedReciprocalIntensityMap,
   simulateXrd
-} from "./xrd.js?v=20260618-11";
+} from "./xrd.js?v=20260619-1";
 
 const form = document.querySelector("#setup-form");
 const cifInput = document.querySelector("#cif-input");
@@ -40,6 +40,7 @@ const atomsModeNote = document.querySelector("#atoms-mode-note");
 const cellViewNote = document.querySelector("#cell-view-note");
 const cellLegend = document.querySelector("#cell-legend");
 const snapCellView = document.querySelector("#snap-cell-view");
+const showCompleteCell = document.querySelector("#show-complete-cell");
 const crystalOrientationFieldset = document.querySelector("#crystal-orientation-fieldset");
 const rockingAcceptanceInput = form.elements.rockingAcceptance;
 const omegaInput = form.elements.omega;
@@ -68,6 +69,7 @@ let scheduledRenderToken = 0;
 form.addEventListener("input", handleFormInput);
 cifInput.addEventListener("change", handleCifInput);
 snapCellView.addEventListener("change", update);
+showCompleteCell.addEventListener("change", update);
 simulateButton.addEventListener("click", () => update({ forceSimulation: true }));
 update();
 
@@ -112,7 +114,8 @@ function readState() {
       h: inputNumber("poleH"),
       k: inputNumber("poleK"),
       l: inputNumber("poleL"),
-      psiMax: inputNumber("polePsiMax")
+      psiMax: inputNumber("polePsiMax"),
+      requestedPsiMax: Number(form.elements.polePsiMax.value)
     },
     orientation: {
       roll: inputNumber("roll"),
@@ -138,8 +141,10 @@ function update({ forceSimulation = false } = {}) {
     calculationSummary.textContent = calculationLabel(state);
     updateScanText(state);
     cellViewNote.textContent = snapCellView.checked
-      ? (state.mode === "powder" ? "Representative crystallite orientation" : "Preferred crystallite orientation")
-      : "Drag to inspect the full basis";
+      ? (showCompleteCell.checked
+          ? (state.mode === "powder" ? "Representative crystallite orientation with filled cell" : "Preferred crystallite orientation with filled cell")
+          : (state.mode === "powder" ? "Representative crystallite orientation" : "Preferred crystallite orientation"))
+      : (showCompleteCell.checked ? "Drag to inspect all atoms inside the unit cell" : "Drag to inspect the full basis");
     beamEnergy.textContent = `${energyKeVFromWavelength(state.wavelength).toFixed(3)} keV`;
     updateStructureText(state);
     updateCifSymmetryText(state);
@@ -286,9 +291,16 @@ function updateCifSymmetryText(state) {
 }
 
 function cellViewerState(state) {
-  if (snapCellView.checked) return state;
+  const viewerAtoms = showCompleteCell.checked ? expandedAtomsForDisplayedCell(state.atoms) : state.atoms;
+  if (snapCellView.checked) {
+    return {
+      ...state,
+      atoms: viewerAtoms
+    };
+  }
   return {
     ...state,
+    atoms: viewerAtoms,
     orientation: {
       ...state.orientation,
       roll: 0,
@@ -302,6 +314,49 @@ function cellViewerOptions() {
   return snapCellView.checked
     ? { applyOrientation: true, enableControls: false, view: "lab-front" }
     : { applyOrientation: false, enableControls: true, view: "oblique" };
+}
+
+function expandedAtomsForDisplayedCell(atoms) {
+  const expanded = new Map();
+  for (const atom of atoms) {
+    for (const tx of [-1, 0, 1]) {
+      for (const ty of [-1, 0, 1]) {
+        for (const tz of [-1, 0, 1]) {
+          const x = atom.x + tx;
+          const y = atom.y + ty;
+          const z = atom.z + tz;
+          if (!fractionInsideDisplayedCell(x) || !fractionInsideDisplayedCell(y) || !fractionInsideDisplayedCell(z)) continue;
+          const key = [
+            atom.element,
+            roundDisplayedFraction(x),
+            roundDisplayedFraction(y),
+            roundDisplayedFraction(z)
+          ].join("|");
+          if (!expanded.has(key)) {
+            expanded.set(key, {
+              ...atom,
+              x,
+              y,
+              z
+            });
+          }
+        }
+      }
+    }
+  }
+  return [...expanded.values()].sort((left, right) => {
+    return left.element.localeCompare(right.element) || left.x - right.x || left.y - right.y || left.z - right.z;
+  });
+}
+
+function fractionInsideDisplayedCell(value) {
+  return value >= -1e-8 && value <= 1 + 1e-8;
+}
+
+function roundDisplayedFraction(value) {
+  if (Math.abs(value) < 1e-8) return 0;
+  if (Math.abs(value - 1) < 1e-8) return 1;
+  return Number(value.toFixed(8));
 }
 
 function updateCellLegend(atoms) {
@@ -507,7 +562,7 @@ function drawPoleFigure(canvas, poleFigure, state) {
 
   const toXY = (phiDegrees, psiDegrees) => {
     const angle = (phiDegrees - 90) * Math.PI / 180;
-    const r = radius * (psiDegrees / psiMax);
+    const r = psiMax > 1e-9 ? radius * (psiDegrees / psiMax) : 0;
     return {
       x: cx + r * Math.cos(angle),
       y: cy + r * Math.sin(angle)
@@ -559,6 +614,25 @@ function drawPoleFigure(canvas, poleFigure, state) {
   ctx.rotate(-Math.PI / 2);
   ctx.fillText("psi (deg)", 0, 0);
   ctx.restore();
+
+  const notices = [];
+  if (poleFigure.familyMode === "family") {
+    notices.push(`Cubic family: ${poleFigure.familyCount} equivalent poles`);
+  }
+  if (poleFigure.psiClamped) {
+    notices.push(`psi clipped to ${formatAxisTick(poleFigure.psiMax, 1)} deg`);
+  }
+  if (notices.length > 0) {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+    ctx.fillRect(18, 18, Math.min(width - 36, 290), 24 + notices.length * 18);
+    ctx.fillStyle = "#4c5668";
+    ctx.font = "12px system-ui";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    notices.forEach((notice, index) => {
+      ctx.fillText(notice, 28, 28 + index * 18);
+    });
+  }
 
   if (!poleFigure.accessible) {
     ctx.fillStyle = "rgba(255, 255, 255, 0.86)";
@@ -668,6 +742,15 @@ function drawPoleFigureHeatmap(ctx, canvas, poleFigure, cx, cy, radius, psiMax) 
   const cxPx = cx * dpr;
   const cyPx = cy * dpr;
   const radiusPx = radius * dpr;
+  if (psiMax <= 1e-9) {
+    const intensity = samplePoleFigureIntensity(poleFigure, 0, 0);
+    const [red, green, blue] = turboColor(intensity);
+    ctx.fillStyle = `rgb(${red}, ${green}, ${blue})`;
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(4, radius * 0.02), 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
   const image = ctx.createImageData(pixelWidth, pixelHeight);
   const data = image.data;
 
@@ -1283,13 +1366,24 @@ function poleFigureSummary(poleFigure) {
   if (!poleFigure) return "Pole figure";
   const hkl = `${poleFigure.h} ${poleFigure.k} ${poleFigure.l}`;
   if (!poleFigure.accessible) return `Pole figure ${hkl}: inaccessible at this wavelength`;
-  return `Pole figure ${hkl}: d ${poleFigure.d.toFixed(4)} A, 2theta ${poleFigure.braggTwoTheta.toFixed(3)} deg`;
+  const familyText = poleFigure.familyMode === "family" ? `, ${poleFigure.familyCount} poles` : "";
+  return `Pole figure ${hkl}: d ${poleFigure.d.toFixed(4)} A, 2theta ${poleFigure.braggTwoTheta.toFixed(3)} deg${familyText}`;
 }
 
 function samplePoleFigureIntensity(poleFigure, phi, psi) {
   const phiCount = poleFigure.phiCount;
   const psiCount = poleFigure.psiCount;
   if (!phiCount || !psiCount) return 0;
+  if (poleFigure.psiMax <= 1e-9) {
+    const wrappedPhi = ((phi % 360) + 360) % 360;
+    const phiPosition = (wrappedPhi / 360) * phiCount;
+    const phi0 = Math.floor(phiPosition) % phiCount;
+    const phi1 = (phi0 + 1) % phiCount;
+    const phiFraction = phiPosition - Math.floor(phiPosition);
+    const v0 = poleFigureCellIntensity(poleFigure, phi0, 0);
+    const v1 = poleFigureCellIntensity(poleFigure, phi1, 0);
+    return clamp((v0 * (1 - phiFraction) + v1 * phiFraction) / 100, 0, 1);
+  }
 
   const clampedPsi = clamp(psi, 0, poleFigure.psiMax);
   const wrappedPhi = ((phi % 360) + 360) % 360;

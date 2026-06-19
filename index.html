@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>humbleBragg</title>
-    <link rel="stylesheet" href="src/styles.css?v=20260618-22">
+    <link rel="stylesheet" href="src/styles.css?v=20260619-1">
     <script type="importmap">
       {
         "imports": {
@@ -119,7 +119,7 @@ Si 0.25 0.75 0.75</textarea>
             <label>Pole h <input name="poleH" type="number" step="1" value="0"></label>
             <label>Pole k <input name="poleK" type="number" step="1" value="0"></label>
             <label>Pole l <input name="poleL" type="number" step="1" value="4"></label>
-            <label>Psi max (deg) <input name="polePsiMax" type="number" min="5" max="90" step="1" value="85"></label>
+            <label>Psi max (deg) <input name="polePsiMax" type="number" min="0" max="90" step="1" value="85"></label>
             <label>Peak width <input name="fwhm" type="number" min="0.02" step="0.01" value="0.18"></label>
             <label>Max hkl <input name="maxIndex" type="number" min="1" max="16" step="1" value="8"></label>
             <label>Rocking acceptance <input name="rockingAcceptance" type="number" min="0.01" max="10" step="0.01" value="0.35"></label>
@@ -203,7 +203,10 @@ Si 0.25 0.75 0.75</textarea>
           <section class="visual-section">
             <div class="visual-title-row">
               <h3>Inspect Cell</h3>
-              <label class="inline-toggle"><input id="snap-cell-view" type="checkbox"> Snap to crystal orientation</label>
+              <span class="inline-toggle-group">
+                <label class="inline-toggle"><input id="show-complete-cell" type="checkbox"> Fill unit cell</label>
+                <label class="inline-toggle"><input id="snap-cell-view" type="checkbox"> Snap to crystal orientation</label>
+              </span>
             </div>
             <div id="cell-viewer" class="cell-viewer" role="img" aria-label="3D unit cell and atoms">
               <div class="lab-axis-triad" aria-hidden="true">
@@ -229,6 +232,6 @@ Si 0.25 0.75 0.75</textarea>
       </section>
     </main>
 
-    <script type="module" src="src/app.js?v=20260618-14"></script>
+    <script type="module" src="src/app.js?v=20260619-1"></script>
   </body>
 </html>

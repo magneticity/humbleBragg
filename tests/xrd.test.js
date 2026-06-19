@@ -709,6 +709,28 @@ test("single-crystal pole figure places Si 004 at psi near zero when c aligns wi
   assert.equal(hottestCell.psi <= 2, true);
 });
 
+test("single-crystal cubic 004 pole figure includes a psi ninety rim from the {001} family", () => {
+  const result = simulateXrd({
+    mode: "single-crystal",
+    scan: "pole-figure",
+    cell: { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 },
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    twoThetaMin: 10,
+    twoThetaMax: 90,
+    maxIndex: 8,
+    fwhm: 0.18,
+    rockingAcceptance: 1,
+    lorentzPolarization: true,
+    orientation: { roll: 0, pitch: 0, yaw: 0 },
+    poleFigure: { h: 0, k: 0, l: 4, psiMax: 90 }
+  });
+
+  const rimCells = result.poleFigure.cells.filter((cell) => cell.psi === 90);
+  assert.equal(rimCells.some((cell) => (cell.relativeIntensity ?? 0) > 10), true);
+  assert.equal(result.poleFigure.familyMode, "family");
+});
+
 test("textured pole figure concentrates 004 intensity near psi zero", () => {
   const result = simulateXrd({
     mode: "textured-powder",
@@ -731,6 +753,27 @@ test("textured pole figure concentrates 004 intensity near psi zero", () => {
   assert.ok(nearCenter);
   assert.ok(nearEdge);
   assert.equal((nearCenter.relativeIntensity ?? 0) > (nearEdge.relativeIntensity ?? 0), true);
+});
+
+test("pole figure clips psi above ninety degrees and reports the clamp", () => {
+  const result = simulateXrd({
+    mode: "single-crystal",
+    scan: "pole-figure",
+    cell: { a: 5.431, b: 5.431, c: 5.431, alpha: 90, beta: 90, gamma: 90 },
+    atoms: siliconAtoms(),
+    wavelength: 1.5406,
+    twoThetaMin: 10,
+    twoThetaMax: 90,
+    maxIndex: 8,
+    fwhm: 0.18,
+    rockingAcceptance: 1,
+    lorentzPolarization: true,
+    orientation: { roll: 0, pitch: 0, yaw: 0 },
+    poleFigure: { h: 0, k: 0, l: 4, psiMax: 120, requestedPsiMax: 120 }
+  });
+
+  assert.equal(result.poleFigure.psiMax, 90);
+  assert.equal(result.poleFigure.psiClamped, true);
 });
 
 test("Fd-3m asymmetric Si input expands before single-crystal theta-2theta simulation", () => {
