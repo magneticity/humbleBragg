@@ -165,7 +165,13 @@ Si 0.25 0.75 0.75</textarea>
             <p class="eyebrow">Simulated data</p>
             <h2 id="data-title">Powder Pattern</h2>
           </div>
-          <output id="peak-count">0 peaks</output>
+          <div class="data-header-actions">
+            <label id="log-scale-toggle" class="inline-toggle">
+              <input id="y-log-scale" type="checkbox">
+              Log y
+            </label>
+            <output id="peak-count">0 peaks</output>
+          </div>
         </div>
         <div class="plot-stage">
           <canvas id="pattern-canvas" width="1200" height="620" aria-label="Simulated XRD pattern"></canvas>

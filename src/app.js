@@ -19,6 +19,8 @@ const cifStatus = document.querySelector("#cif-status");
 const cifSymmetrySummary = document.querySelector("#cif-symmetry-summary");
 const patternCanvas = document.querySelector("#pattern-canvas");
 const plotStage = document.querySelector(".plot-stage");
+const logScaleToggle = document.querySelector("#log-scale-toggle");
+const yLogScaleInput = document.querySelector("#y-log-scale");
 const simulateOverlay = document.querySelector("#simulate-overlay");
 const simulateMessage = document.querySelector("#simulate-message");
 const simulateButton = document.querySelector("#simulate-button");
@@ -70,6 +72,7 @@ form.addEventListener("input", handleFormInput);
 cifInput.addEventListener("change", handleCifInput);
 snapCellView.addEventListener("change", update);
 showCompleteCell.addEventListener("change", update);
+yLogScaleInput.addEventListener("change", update);
 simulateButton.addEventListener("click", () => update({ forceSimulation: true }));
 update();
 
@@ -123,7 +126,8 @@ function readState() {
       yaw: inputNumber("yaw"),
       texture: inputNumber("texture") / 100,
       textureSpread: inputNumber("textureSpread")
-    }
+    },
+    logScale: yLogScaleInput.checked
   };
 }
 
@@ -187,6 +191,7 @@ function update({ forceSimulation = false } = {}) {
 function updateOrientationAvailability(state) {
   const disabled = state.mode === "powder";
   const poleFigureScan = state.scan === "pole-figure";
+  const showLogScale = state.plotView === "pattern" && !poleFigureScan;
   crystalOrientationFieldset.disabled = disabled;
   snapCellView.disabled = disabled;
   rockingAcceptanceInput.disabled = state.mode !== "single-crystal";
@@ -204,6 +209,7 @@ function updateOrientationAvailability(state) {
   twoThetaMinInput.disabled = poleFigureScan;
   twoThetaMaxInput.disabled = poleFigureScan;
   fwhmInput.disabled = poleFigureScan;
+  logScaleToggle.hidden = !showLogScale;
   if (poleFigureScan && plotViewSelect.value !== "pattern") {
     plotViewSelect.value = "pattern";
   }
@@ -422,6 +428,7 @@ function scheduleFollowupRender(state, payload) {
 
 function requiresManualSimulation(state) {
   return state.scan === "rocking-curve"
+    || (state.scan === "pole-figure" && state.mode === "textured-powder")
     || (state.plotView === "reciprocal-space-map" && state.mode === "textured-powder");
 }
 
@@ -441,6 +448,9 @@ function hidePendingSimulation() {
 function pendingSimulationMessage(state) {
   if (state.scan === "rocking-curve") {
     return "Automatic updates are off for heavy calculations. Adjust the setup, then run the rocking-curve calculation when you're ready.";
+  }
+  if (state.scan === "pole-figure" && state.mode === "textured-powder") {
+    return "Automatic updates are off for heavy calculations. Change the texture or pole settings, then simulate the pole figure.";
   }
   if (state.plotView === "reciprocal-space-map" && state.mode === "textured-powder") {
     return "Automatic updates are off for heavy calculations. Change the texture or scan settings, then simulate the reciprocal-space map.";
@@ -482,6 +492,16 @@ function drawPattern(canvas, profile, peaks, state) {
   const pad = { left: 70, right: 24, top: 26, bottom: 70 };
   const plotWidth = width - pad.left - pad.right;
   const plotHeight = height - pad.top - pad.bottom;
+  const useLogScale = state.logScale;
+  const logMin = 0.1;
+  const yTicks = useLogScale ? logPatternTicks(logMin, 100) : [0, 20, 40, 60, 80, 100];
+  const yTickStep = tickStepFromTicks(yTicks);
+  const yToCanvas = (value) => {
+    if (!useLogScale) return pad.top + (1 - value / 100) * plotHeight;
+    const clamped = Math.max(logMin, value);
+    const normalized = (Math.log10(clamped) - Math.log10(logMin)) / (Math.log10(100) - Math.log10(logMin));
+    return pad.top + (1 - normalized) * plotHeight;
+  };
 
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = "#f7f8fb";
@@ -489,8 +509,8 @@ function drawPattern(canvas, profile, peaks, state) {
   ctx.strokeStyle = "#d5dbe7";
   ctx.lineWidth = 1;
 
-  for (let i = 0; i <= 5; i += 1) {
-    const y = pad.top + (plotHeight * i) / 5;
+  for (const tick of yTicks) {
+    const y = yToCanvas(tick);
     line(ctx, pad.left, y, width - pad.right, y);
   }
 
@@ -506,7 +526,7 @@ function drawPattern(canvas, profile, peaks, state) {
   ctx.beginPath();
   profile.forEach((point, index) => {
     const x = pad.left + ((point.x - state.twoThetaMin) / (state.twoThetaMax - state.twoThetaMin)) * plotWidth;
-    const y = pad.top + (1 - point.y / 100) * plotHeight;
+    const y = yToCanvas(point.y);
     if (index === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
   });
@@ -516,7 +536,7 @@ function drawPattern(canvas, profile, peaks, state) {
   ctx.lineWidth = 1;
   peaks.slice(0, 80).forEach((peak) => {
     const x = pad.left + ((peak.twoTheta - state.twoThetaMin) / (state.twoThetaMax - state.twoThetaMin)) * plotWidth;
-    const y = pad.top + (1 - peak.relativeIntensity / 100) * plotHeight;
+    const y = yToCanvas(peak.relativeIntensity);
     line(ctx, x, height - pad.bottom, x, y);
   });
 
@@ -524,6 +544,14 @@ function drawPattern(canvas, profile, peaks, state) {
   ctx.lineWidth = 1;
   ctx.fillStyle = "#202938";
   ctx.font = "15px system-ui";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  for (const tick of yTicks) {
+    const y = yToCanvas(tick);
+    line(ctx, pad.left - 6, y, pad.left, y);
+    ctx.fillText(formatPatternYAxisTick(tick, yTickStep, useLogScale), pad.left - 10, y);
+  }
+
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
   for (const tick of xTicks) {
@@ -540,7 +568,7 @@ function drawPattern(canvas, profile, peaks, state) {
   ctx.save();
   ctx.translate(24, pad.top + plotHeight / 2 + 54);
   ctx.rotate(-Math.PI / 2);
-  ctx.fillText("relative intensity", 0, 0);
+  ctx.fillText(useLogScale ? "relative intensity (log)" : "relative intensity", 0, 0);
   ctx.restore();
 }
 
@@ -601,19 +629,17 @@ function drawPoleFigure(canvas, poleFigure, state) {
     ctx.fillText(`${phi}`, labelPoint.x, labelPoint.y);
   }
   ctx.textAlign = "left";
-  ctx.textBaseline = "alphabetic";
+  ctx.textBaseline = "middle";
   for (const psiTick of psiTicks.filter((value) => value > 0)) {
-    const labelPoint = toXY(45, psiTick);
-    ctx.fillText(`${formatAxisTick(psiTick, psiTickStep)} deg`, labelPoint.x + 6, labelPoint.y - 4);
+    const ringRadius = radius * (psiTick / psiMax);
+    ctx.fillText(`${formatAxisTick(psiTick, psiTickStep)} deg`, cx + 8, cy - ringRadius);
   }
 
   ctx.font = "16px system-ui";
   ctx.fillText("phi (deg)", cx - 28, height - 12);
-  ctx.save();
-  ctx.translate(16, cy + 24);
-  ctx.rotate(-Math.PI / 2);
-  ctx.fillText("psi (deg)", 0, 0);
-  ctx.restore();
+  ctx.textAlign = "left";
+  ctx.textBaseline = "bottom";
+  ctx.fillText("psi (deg)", cx + 8, cy - radius - 10);
 
   const notices = [];
   if (poleFigure.familyMode === "family") {
@@ -1306,6 +1332,22 @@ function tickStepFromTicks(ticks) {
     if (step > 1e-9) minStep = Math.min(minStep, step);
   }
   return Number.isFinite(minStep) ? minStep : null;
+}
+
+function logPatternTicks(minimum, maximum) {
+  const ticks = [];
+  for (let value = minimum; value <= maximum * (1 + 1e-9); value *= 10) {
+    ticks.push(roundAxisTick(value));
+    if (value === 0) break;
+  }
+  return ticks;
+}
+
+function formatPatternYAxisTick(value, step, useLogScale) {
+  if (!useLogScale) return formatAxisTick(value, step);
+  if (value >= 1) return formatAxisTick(value, step);
+  if (Math.abs(value - 0.1) < 1e-9) return "0.1";
+  return String(value);
 }
 
 function tickDecimals(step) {
