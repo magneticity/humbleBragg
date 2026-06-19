@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>humbleBragg</title>
-    <link rel="stylesheet" href="src/styles.css?v=20260619-1">
+    <link rel="stylesheet" href="src/styles.css?v=20260619-2">
     <script type="importmap">
       {
         "imports": {
@@ -45,6 +45,15 @@
                 <span id="cif-file-name" class="file-name">No file chosen</span>
               </span>
             </div>
+            <div class="calculation-summary file-field">
+              <span class="field-heading">Search COD</span>
+              <span class="cod-search-row">
+                <input id="cod-query" type="text" placeholder="Formula or name, e.g. YIG or yttrium iron">
+                <button id="cod-search-button" class="primary-button file-button" type="button">Search</button>
+              </span>
+            </div>
+            <label class="calculation-summary">COD search <output id="cod-search-status">Ready</output></label>
+            <div id="cod-results" class="cod-results" hidden></div>
             <label class="calculation-summary">CIF status <output id="cif-status">No CIF loaded</output></label>
             <label class="calculation-summary">CIF symmetry used <output id="cif-symmetry-summary">Manual entry (dropdown space group)</output></label>
             <label>Atom Input
@@ -238,6 +247,6 @@ Si 0.25 0.75 0.75</textarea>
       </section>
     </main>
 
-    <script type="module" src="src/app.js?v=20260619-1"></script>
+    <script type="module" src="src/app.js?v=20260619-2"></script>
   </body>
 </html>

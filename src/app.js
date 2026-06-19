@@ -17,6 +17,10 @@ const cifInput = document.querySelector("#cif-input");
 const cifFileName = document.querySelector("#cif-file-name");
 const cifStatus = document.querySelector("#cif-status");
 const cifSymmetrySummary = document.querySelector("#cif-symmetry-summary");
+const codQueryInput = document.querySelector("#cod-query");
+const codSearchButton = document.querySelector("#cod-search-button");
+const codSearchStatus = document.querySelector("#cod-search-status");
+const codResults = document.querySelector("#cod-results");
 const patternCanvas = document.querySelector("#pattern-canvas");
 const plotStage = document.querySelector(".plot-stage");
 const logScaleToggle = document.querySelector("#log-scale-toggle");
@@ -70,6 +74,13 @@ let scheduledRenderToken = 0;
 
 form.addEventListener("input", handleFormInput);
 cifInput.addEventListener("change", handleCifInput);
+codSearchButton.addEventListener("click", handleCodSearch);
+codQueryInput.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  handleCodSearch();
+});
+codResults.addEventListener("click", handleCodResultAction);
 snapCellView.addEventListener("change", update);
 showCompleteCell.addEventListener("change", update);
 yLogScaleInput.addEventListener("change", update);
@@ -251,26 +262,74 @@ function handleFormInput(event) {
 async function handleCifInput(event) {
   const file = event.target.files?.[0];
   if (!file) return;
-  cifFileName.textContent = file.name;
 
   try {
-    const imported = parseCif(await file.text());
-    for (const [key, value] of Object.entries(imported.cell)) {
-      form.elements[key].value = String(value);
-    }
-    form.elements.atoms.value = imported.atomsText;
-    form.elements.structureMode.value = imported.structureMode;
-    form.elements.spaceGroup.value = imported.spaceGroup;
-    importedCifSymmetryOperations = imported.symmetryOperations;
-    importedCifRawSpaceGroup = imported.rawSpaceGroup;
-    cifStatus.textContent = imported.warnings.length > 0
-      ? `${file.name}: imported with warning - ${imported.warnings.join(" ")}`
-      : `${file.name}: imported ${imported.atomsText.split("\n").length} atom site(s), ${imported.rawSpaceGroup}`;
+    applyImportedCif(parseCif(await file.text()), file.name);
     update();
   } catch (error) {
     cifStatus.textContent = `${file.name}: ${error.message}`;
   } finally {
     event.target.value = "";
+  }
+}
+
+async function handleCodSearch() {
+  const query = codQueryInput.value.trim();
+  if (!query) {
+    codSearchStatus.textContent = "Enter a formula or name.";
+    codResults.hidden = true;
+    codResults.innerHTML = "";
+    return;
+  }
+
+  codSearchButton.disabled = true;
+  codSearchStatus.textContent = "Searching COD...";
+  codResults.hidden = true;
+  codResults.innerHTML = "";
+
+  try {
+    const response = await fetch(`/api/cod-search?q=${encodeURIComponent(query)}&limit=10`);
+    if (!response.ok) {
+      throw new Error(await codApiErrorMessage(response, "COD search is unavailable on this host."));
+    }
+    const payload = await response.json();
+    const results = Array.isArray(payload.results) ? payload.results : [];
+    if (results.length === 0) {
+      codSearchStatus.textContent = "No COD matches found.";
+      return;
+    }
+    codSearchStatus.textContent = `${results.length} COD match${results.length === 1 ? "" : "es"} found`;
+    renderCodResults(results);
+  } catch (error) {
+    codSearchStatus.textContent = error.message;
+  } finally {
+    codSearchButton.disabled = false;
+  }
+}
+
+async function handleCodResultAction(event) {
+  const button = event.target.closest("button[data-cod-id]");
+  if (!button) return;
+
+  const { codId } = button.dataset;
+  const sourceName = `COD ${codId}.cif`;
+  const previousLabel = button.textContent;
+  button.disabled = true;
+  button.textContent = "Loading...";
+  cifStatus.textContent = `${sourceName}: fetching from COD...`;
+
+  try {
+    const response = await fetch(`/api/cod-cif?id=${encodeURIComponent(codId)}`);
+    if (!response.ok) {
+      throw new Error(await codApiErrorMessage(response, "COD CIF import is unavailable on this host."));
+    }
+    applyImportedCif(parseCif(await response.text()), sourceName);
+    update();
+  } catch (error) {
+    cifStatus.textContent = `${sourceName}: ${error.message}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = previousLabel;
   }
 }
 
@@ -294,6 +353,46 @@ function updateCifSymmetryText(state) {
     return;
   }
   cifSymmetrySummary.textContent = `Manual entry (${state.spaceGroup})`;
+}
+
+function applyImportedCif(imported, sourceName) {
+  cifFileName.textContent = sourceName;
+  for (const [key, value] of Object.entries(imported.cell)) {
+    form.elements[key].value = String(value);
+  }
+  form.elements.atoms.value = imported.atomsText;
+  form.elements.structureMode.value = imported.structureMode;
+  form.elements.spaceGroup.value = imported.spaceGroup;
+  importedCifSymmetryOperations = imported.symmetryOperations;
+  importedCifRawSpaceGroup = imported.rawSpaceGroup;
+  cifStatus.textContent = imported.warnings.length > 0
+    ? `${sourceName}: imported with warning - ${imported.warnings.join(" ")}`
+    : `${sourceName}: imported ${imported.atomsText.split("\n").length} atom site(s), ${imported.rawSpaceGroup}`;
+}
+
+function renderCodResults(results) {
+  codResults.innerHTML = results.map((result) => `
+    <article class="cod-result">
+      <div class="cod-result-header">
+        <div>
+          <strong>COD ${escapeHtml(result.id)}</strong>
+          <div class="cod-result-title">${escapeHtml(result.title || result.formula)}</div>
+        </div>
+        <button class="primary-button file-button" type="button" data-cod-id="${escapeHtml(result.id)}">Import</button>
+      </div>
+      <div class="cod-result-meta">
+        <span>${escapeHtml(result.formula)}</span>
+        <span>${escapeHtml(result.spaceGroup)}</span>
+        <span>V ${escapeHtml(result.volume)}</span>
+      </div>
+      <div class="cod-result-meta">
+        <span>a,b,c ${escapeHtml(result.cellParameters?.lengths ?? "")}</span>
+        <span>alpha,beta,gamma ${escapeHtml(result.cellParameters?.angles ?? "")}</span>
+      </div>
+      <div class="cod-result-citation">${escapeHtml(result.citation || result.bibliography || "")}</div>
+    </article>
+  `).join("");
+  codResults.hidden = false;
 }
 
 function cellViewerState(state) {
@@ -375,6 +474,19 @@ function updateCellLegend(atoms) {
       </span>
     `)
     .join("");
+}
+
+async function codApiErrorMessage(response, fallback) {
+  if (response.status === 404 || response.status === 405) {
+    return fallback;
+  }
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    const payload = await response.json().catch(() => null);
+    if (payload?.error) return payload.error;
+  }
+  const text = await response.text().catch(() => "");
+  return text.trim() || fallback;
 }
 
 function renderSimulation(state, payload) {
@@ -1348,6 +1460,14 @@ function formatPatternYAxisTick(value, step, useLogScale) {
   if (value >= 1) return formatAxisTick(value, step);
   if (Math.abs(value - 0.1) < 1e-9) return "0.1";
   return String(value);
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("\"", "&quot;");
 }
 
 function tickDecimals(step) {
