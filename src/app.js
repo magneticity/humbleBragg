@@ -297,14 +297,14 @@ async function handleCodSearch() {
   if (!query) {
     codSearchStatus.textContent = "Enter a chemical formula.";
     codResults.hidden = true;
-    codResults.innerHTML = "";
+    codResults.replaceChildren();
     return;
   }
 
   codSearchButton.disabled = true;
   codSearchStatus.textContent = "Searching COD...";
   codResults.hidden = true;
-  codResults.innerHTML = "";
+  codResults.replaceChildren();
 
   try {
     const response = await fetch(`/api/cod-search?q=${encodeURIComponent(query)}&limit=10`);
@@ -390,28 +390,59 @@ function applyImportedCif(imported, sourceName) {
 }
 
 function renderCodResults(results) {
-  codResults.innerHTML = results.map((result) => `
-    <article class="cod-result">
-      <div class="cod-result-header">
-        <div>
-          <strong>COD ${escapeHtml(result.id)}</strong>
-          <div class="cod-result-title">${escapeHtml(result.title || result.formula)}</div>
-        </div>
-        <button class="primary-button file-button" type="button" data-cod-id="${escapeHtml(result.id)}">Import</button>
-      </div>
-      <div class="cod-result-meta">
-        <span>${escapeHtml(result.formula)}</span>
-        <span>${escapeHtml(result.spaceGroup)}</span>
-        <span>V ${escapeHtml(result.volume)}</span>
-      </div>
-      <div class="cod-result-meta">
-        <span>a,b,c ${escapeHtml(result.cellParameters?.lengths ?? "")}</span>
-        <span>alpha,beta,gamma ${escapeHtml(result.cellParameters?.angles ?? "")}</span>
-      </div>
-      <div class="cod-result-citation">${escapeHtml(result.citation || result.bibliography || "")}</div>
-    </article>
-  `).join("");
+  const cards = results.map((result) => {
+    const article = document.createElement("article");
+    article.className = "cod-result";
+
+    const header = document.createElement("div");
+    header.className = "cod-result-header";
+
+    const headingWrap = document.createElement("div");
+    const strong = document.createElement("strong");
+    strong.textContent = `COD ${result.id}`;
+    const title = document.createElement("div");
+    title.className = "cod-result-title";
+    title.textContent = result.title || result.formula || "";
+    headingWrap.append(strong, title);
+
+    const button = document.createElement("button");
+    button.className = "primary-button file-button";
+    button.type = "button";
+    button.dataset.codId = String(result.id ?? "");
+    button.textContent = "Import";
+
+    header.append(headingWrap, button);
+
+    const meta1 = document.createElement("div");
+    meta1.className = "cod-result-meta";
+    meta1.append(
+      metaSpan(result.formula),
+      metaSpan(result.spaceGroup),
+      metaSpan(result.volume ? `V ${result.volume}` : "")
+    );
+
+    const meta2 = document.createElement("div");
+    meta2.className = "cod-result-meta";
+    meta2.append(
+      metaSpan(result.cellParameters?.lengths ? `a,b,c ${result.cellParameters.lengths}` : ""),
+      metaSpan(result.cellParameters?.angles ? `alpha,beta,gamma ${result.cellParameters.angles}` : "")
+    );
+
+    const citation = document.createElement("div");
+    citation.className = "cod-result-citation";
+    citation.textContent = result.citation || result.bibliography || "";
+
+    article.append(header, meta1, meta2, citation);
+    return article;
+  });
+  codResults.replaceChildren(...cards);
   codResults.hidden = false;
+}
+
+function metaSpan(text) {
+  const span = document.createElement("span");
+  span.textContent = text ?? "";
+  return span;
 }
 
 function cellViewerState(state) {
@@ -1481,13 +1512,6 @@ function formatPatternYAxisTick(value, step, useLogScale) {
   return String(value);
 }
 
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll("\"", "&quot;");
-}
 
 function tickDecimals(step) {
   if (!Number.isFinite(step) || step <= 0) return 0;

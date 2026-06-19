@@ -1,3 +1,5 @@
+export const MAX_FORMULA_QUERY_LENGTH = 120;
+
 export function buildCodSearchPlans(query) {
   const formula = normalizeFormulaQuery(query);
   return [{
@@ -112,6 +114,9 @@ function parseFormulaComposition(formula) {
   const cleaned = String(formula ?? "").trim().replace(/\s+/g, "");
   if (!cleaned) {
     throw new Error("Enter a chemical formula such as Y3 Fe5 O12.");
+  }
+  if (cleaned.length > MAX_FORMULA_QUERY_LENGTH) {
+    throw new Error(`Formula search is limited to ${MAX_FORMULA_QUERY_LENGTH} characters.`);
   }
   if (/[^A-Za-z0-9.+-]/.test(cleaned)) {
     throw new Error("Formula search accepts element symbols and numeric stoichiometries only.");

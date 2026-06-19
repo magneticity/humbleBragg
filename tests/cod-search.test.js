@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCodSearchPlans, filterCodResultsByFormula, normalizeFormulaQuery, parseCodSearchResults } from "../src/cod-search.js";
+import { buildCodSearchPlans, filterCodResultsByFormula, MAX_FORMULA_QUERY_LENGTH, normalizeFormulaQuery, parseCodSearchResults } from "../src/cod-search.js";
 
 test("COD search plans normalize formulas and preserve equivalent stoichiometry", () => {
   assert.deepEqual(buildCodSearchPlans("Y0.15 Fe0.25 O0.6"), [
@@ -56,4 +56,11 @@ test("COD search result filtering keeps only exact reduced-composition matches",
   ], query.key);
 
   assert.deepEqual(filtered.map((result) => result.id), ["1", "2", "4"]);
+});
+
+test("formula normalization rejects excessively long queries", () => {
+  assert.throws(
+    () => normalizeFormulaQuery(`Fe${"1".repeat(MAX_FORMULA_QUERY_LENGTH + 1)}`),
+    /limited to/
+  );
 });

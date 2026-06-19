@@ -1,8 +1,35 @@
-import { buildCodSearchPlans, filterCodResultsByFormula, normalizeFormulaQuery, parseCodSearchResults } from "../../src/cod-search.js";
+import {
+  buildCodSearchPlans,
+  filterCodResultsByFormula,
+  MAX_FORMULA_QUERY_LENGTH,
+  normalizeFormulaQuery,
+  parseCodSearchResults
+} from "../../src/cod-search.js";
+import { json } from "../_lib/http.js";
+import { enforceRateLimit } from "../_lib/rate-limit.js";
 
 const COD_RESULT_URL = "https://www.crystallography.net/cod/result.php";
+const UPSTREAM_TIMEOUT_MS = 8000;
+const RATE_LIMIT = { limit: 20, windowMs: 60_000 };
 
 export async function onRequestGet(context) {
+  const rateLimit = enforceRateLimit(context.request, "cod-search", RATE_LIMIT);
+  if (!rateLimit.allowed) {
+    return json(
+      {
+        error: "Too many COD searches. Please wait a moment and try again.",
+        results: []
+      },
+      {
+        status: 429,
+        headers: {
+          "retry-after": String(rateLimit.retryAfterSeconds),
+          "cache-control": "no-store"
+        }
+      }
+    );
+  }
+
   const query = context.request.headers.get("x-cod-query")
     ?? new URL(context.request.url).searchParams.get("q")
     ?? "";
@@ -17,6 +44,15 @@ export async function onRequestGet(context) {
       { status: 400 }
     );
   }
+  if (query.length > MAX_FORMULA_QUERY_LENGTH * 2) {
+    return json(
+      {
+        error: `Formula query is too long. Keep it under ${MAX_FORMULA_QUERY_LENGTH} formula characters.`,
+        results: []
+      },
+      { status: 400 }
+    );
+  }
 
   const plans = buildCodSearchPlans(query);
   const normalizedFormula = normalizeFormulaQuery(query);
@@ -26,13 +62,26 @@ export async function onRequestGet(context) {
 
   for (const plan of plans) {
     const body = new URLSearchParams(plan.body);
-    const response = await fetch(COD_RESULT_URL, {
-      method: "POST",
-      headers: {
-        "content-type": "application/x-www-form-urlencoded"
-      },
-      body
-    });
+    let response;
+    try {
+      response = await fetchWithTimeout(COD_RESULT_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded"
+        },
+        body
+      });
+    } catch (error) {
+      return json(
+        {
+          error: error.name === "TimeoutError"
+            ? "COD search timed out. Please try again."
+            : "COD search is temporarily unavailable.",
+          results: []
+        },
+        { status: 504 }
+      );
+    }
 
     if (!response.ok) {
       return json(
@@ -65,16 +114,9 @@ export async function onRequestGet(context) {
     searchedFormulas,
     license: "COD data are dedicated to the public domain under CC0.",
     results
-  });
-}
-
-function json(body, init = {}) {
-  return new Response(JSON.stringify(body), {
-    ...init,
+  }, {
     headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "public, max-age=3600",
-      ...(init.headers ?? {})
+      "cache-control": "public, max-age=3600"
     }
   });
 }
@@ -83,4 +125,17 @@ function clampInteger(value, min, max, fallback) {
   const parsed = Number.parseInt(value ?? "", 10);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(min, Math.min(max, parsed));
+}
+
+async function fetchWithTimeout(resource, init) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), UPSTREAM_TIMEOUT_MS);
+  try {
+    return await fetch(resource, {
+      ...init,
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 }
