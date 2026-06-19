@@ -14,6 +14,7 @@ import {
   parseCif,
   prepareStructure,
   simulateReciprocalMap,
+  SUPPORTED_SPACE_GROUPS,
   simulateXrd,
   simulatePowderPattern,
   simulateSingleCrystalPattern,
@@ -106,7 +107,7 @@ _cell_length_c 6
 _cell_angle_alpha 90
 _cell_angle_beta 100
 _cell_angle_gamma 90
-_symmetry_space_group_name_H-M 'P -1'
+_symmetry_space_group_name_H-M 'Pnma'
 loop_
   _atom_site_label
   _atom_site_fract_x
@@ -119,6 +120,57 @@ loop_
   assert.equal(imported.structureMode, "full-basis");
   assert.equal(imported.warnings.length, 1);
   assert.equal(imported.atomsText, "C 0.1 0.2 0.3");
+});
+
+test("supported space groups include common monoclinic, tetragonal, and cubic groups", () => {
+  const names = new Set(SUPPORTED_SPACE_GROUPS.map((group) => group.name));
+  assert.equal(names.has("P21/c"), true);
+  assert.equal(names.has("I4/mmm"), true);
+  assert.equal(names.has("Im-3m"), true);
+});
+
+test("space-group aliases and numbers from CIF names normalize to supported groups", () => {
+  const p21c = parseCif(`
+data_test
+_cell_length_a 5
+_cell_length_b 6
+_cell_length_c 7
+_cell_angle_alpha 90
+_cell_angle_beta 100
+_cell_angle_gamma 90
+_symmetry_space_group_name_H-M 'P 1 21/c 1'
+loop_
+  _atom_site_label
+  _atom_site_fract_x
+  _atom_site_fract_y
+  _atom_site_fract_z
+  O1 0.1 0.2 0.3
+`);
+  const i4mmm = parseCif(`
+data_test
+_cell_length_a 4
+_cell_length_b 4
+_cell_length_c 8
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_space_group_IT_number 139
+loop_
+  _atom_site_label
+  _atom_site_fract_x
+  _atom_site_fract_y
+  _atom_site_fract_z
+  Ti1 0 0 0
+`);
+
+  assert.equal(p21c.spaceGroup, "P21/c");
+  assert.equal(i4mmm.spaceGroup, "I4/mmm");
+});
+
+test("P-1, P21/c, and I4/mmm expand asymmetric atoms through the new space-group table", () => {
+  assert.equal(expandAtoms(parseAtoms("C 0.1 0.2 0.3"), { structureMode: "asymmetric-unit", spaceGroup: "P-1" }).length, 2);
+  assert.equal(expandAtoms(parseAtoms("O 0.1 0.2 0.3"), { structureMode: "asymmetric-unit", spaceGroup: "P21/c" }).length, 4);
+  assert.equal(expandAtoms(parseAtoms("Ti 0 0 0"), { structureMode: "asymmetric-unit", spaceGroup: "I4/mmm" }).length, 2);
 });
 
 test("beam energy is derived from wavelength", () => {

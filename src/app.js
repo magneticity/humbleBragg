@@ -1,6 +1,7 @@
 import { CellViewer, atomColor } from "./cell-viewer.js?v=20260619-1";
 import { GeometryViewer } from "./geometry-viewer.js?v=20260619-1";
 import {
+  SUPPORTED_SPACE_GROUPS,
   crystalliteOrientationSamples,
   energyKeVFromWavelength,
   momentumTransferForScan,
@@ -10,7 +11,7 @@ import {
   simulateReciprocalMap,
   simulateTexturedReciprocalIntensityMap,
   simulateXrd
-} from "./xrd.js?v=20260619-1";
+} from "./xrd.js?v=20260619-3";
 
 const form = document.querySelector("#setup-form");
 const cifInput = document.querySelector("#cif-input");
@@ -63,6 +64,7 @@ const twoThetaMinInput = form.elements.twoThetaMin;
 const twoThetaMaxInput = form.elements.twoThetaMax;
 const fwhmInput = form.elements.fwhm;
 const rsmContentSelect = form.elements.rsmContent;
+const spaceGroupSelect = form.elements.spaceGroup;
 const calculationSummary = document.querySelector("#calculation-summary");
 let importedCifSymmetryOperations = null;
 let importedCifRawSpaceGroup = null;
@@ -72,6 +74,7 @@ let lastSimulatedPayload = null;
 let lastRenderedScan = null;
 let scheduledRenderToken = 0;
 
+populateSpaceGroupOptions();
 form.addEventListener("input", handleFormInput);
 cifInput.addEventListener("change", handleCifInput);
 codSearchButton.addEventListener("click", handleCodSearch);
@@ -257,6 +260,22 @@ function handleFormInput(event) {
   }
   syncOrientationInputs(event);
   update();
+}
+
+function populateSpaceGroupOptions() {
+  const groupsBySystem = SUPPORTED_SPACE_GROUPS.reduce((map, group) => {
+    if (!map.has(group.crystalSystem)) map.set(group.crystalSystem, []);
+    map.get(group.crystalSystem).push(group);
+    return map;
+  }, new Map());
+
+  const previousValue = spaceGroupSelect.value || "P1";
+  spaceGroupSelect.innerHTML = [...groupsBySystem.entries()].map(([system, groups]) => `
+    <optgroup label="${system}">
+      ${groups.map((group) => `<option value="${group.name}">${group.name} (${group.number})</option>`).join("")}
+    </optgroup>
+  `).join("");
+  spaceGroupSelect.value = SUPPORTED_SPACE_GROUPS.some((group) => group.name === previousValue) ? previousValue : "P1";
 }
 
 async function handleCifInput(event) {

@@ -1,8 +1,10 @@
 import { FORM_FACTOR_S_GRID, FORM_FACTOR_TABLE } from "./form-factor-data.js?v=20260619-1";
+import { spaceGroupDefinition, SUPPORTED_SPACE_GROUPS } from "./space-groups.js";
 
 const DEG_TO_RAD = Math.PI / 180;
 
 export const SUPPORTED_ELEMENTS = Object.freeze(Object.keys(FORM_FACTOR_TABLE));
+export { SUPPORTED_SPACE_GROUPS };
 
 export function parseCif(text) {
   const tokens = tokenizeCif(text);
@@ -2167,27 +2169,8 @@ function stripCifQuotes(value) {
 }
 
 function supportedSpaceGroupFromCif(value, fallback = true) {
-  const normalized = stripCifQuotes(String(value))
-    .replace(/\s+/g, "")
-    .replace(/_/g, "")
-    .replace(/−/g, "-")
-    .toLowerCase();
-  const byNumber = {
-    "1": "P1",
-    "221": "Pm-3m",
-    "225": "Fm-3m",
-    "227": "Fd-3m"
-  };
-  const bySymbol = {
-    p1: "P1",
-    "pm-3m": "Pm-3m",
-    pm3m: "Pm-3m",
-    "fm-3m": "Fm-3m",
-    fm3m: "Fm-3m",
-    "fd-3m": "Fd-3m",
-    fd3m: "Fd-3m"
-  };
-  return byNumber[normalized] ?? bySymbol[normalized] ?? (fallback ? "P1" : null);
+  const definition = spaceGroupDefinition(stripCifQuotes(String(value)));
+  return definition?.name ?? (fallback ? "P1" : null);
 }
 
 function elementFromCifAtom(value, rowNumber) {
@@ -2230,10 +2213,13 @@ function symmetryOperations(spaceGroup, customSymmetryOperations = null) {
   if (Array.isArray(customSymmetryOperations) && customSymmetryOperations.length > 0) {
     return customSymmetryOperations;
   }
-  if (spaceGroup === "P1") return [{ matrix: identityMatrix(), translation: [0, 0, 0] }];
-  if (spaceGroup === "Pm-3m") return combineOperations(cubicPointOperations(), [[0, 0, 0]]);
-  if (spaceGroup === "Fm-3m") return combineOperations(cubicPointOperations(), faceCenteredTranslations());
-  if (spaceGroup === "Fd-3m") return combineOperations(cubicPointOperations(), diamondTranslations());
+  const definition = spaceGroupDefinition(spaceGroup);
+  if (definition) {
+    return definition.operations.map((operation) => ({
+      matrix: operation.matrix.map((row) => [...row]),
+      translation: [...operation.translation]
+    }));
+  }
   throw new Error(`Unsupported space group "${spaceGroup}"`);
 }
 
@@ -2316,71 +2302,12 @@ function parseCifFraction(value, rowNumber) {
   return sign * parsed;
 }
 
-function combineOperations(matrices, translations) {
-  const operations = [];
-  for (const matrix of matrices) {
-    for (const translation of translations) {
-      operations.push({ matrix, translation });
-    }
-  }
-  return operations;
-}
-
 function identityMatrix() {
   return [
     [1, 0, 0],
     [0, 1, 0],
     [0, 0, 1]
   ];
-}
-
-function cubicPointOperations() {
-  const operations = [];
-  const permutations = [
-    [0, 1, 2],
-    [0, 2, 1],
-    [1, 0, 2],
-    [1, 2, 0],
-    [2, 0, 1],
-    [2, 1, 0]
-  ];
-  const signs = [-1, 1];
-  for (const permutation of permutations) {
-    for (const sx of signs) {
-      for (const sy of signs) {
-        for (const sz of signs) {
-          const matrix = [
-            [0, 0, 0],
-            [0, 0, 0],
-            [0, 0, 0]
-          ];
-          matrix[0][permutation[0]] = sx;
-          matrix[1][permutation[1]] = sy;
-          matrix[2][permutation[2]] = sz;
-          operations.push(matrix);
-        }
-      }
-    }
-  }
-  return operations;
-}
-
-function faceCenteredTranslations() {
-  return [
-    [0, 0, 0],
-    [0, 0.5, 0.5],
-    [0.5, 0, 0.5],
-    [0.5, 0.5, 0]
-  ];
-}
-
-function diamondTranslations() {
-  const translations = [];
-  for (const centering of faceCenteredTranslations()) {
-    translations.push(centering);
-    translations.push(wrapFractionVector(add(centering, [0.25, 0.25, 0.25])));
-  }
-  return translations;
 }
 
 function applySymmetryOperation(position, operation) {
