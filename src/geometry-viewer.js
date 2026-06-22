@@ -1,6 +1,6 @@
 import * as THREE from "../node_modules/three/build/three.module.js";
 import { OrbitControls } from "../node_modules/three/examples/jsm/controls/OrbitControls.js";
-import { latticeVectors } from "./xrd.js?v=20260619-3";
+import { latticeVectors, momentumTransferForScan } from "./xrd.js?v=20260622-2";
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -37,17 +37,17 @@ export class GeometryViewer {
     this.animate();
   }
 
-  update(state, peaks) {
+  update(state, peaks, options = {}) {
     this.resize();
     this.content.clear();
 
-    const representativePeak = peaks.find((peak) => peak.relativeIntensity > 20) ?? peaks[0];
+    const representativePeak = options.representativePeak ?? peaks.find((peak) => peak.relativeIntensity > 20) ?? peaks[0];
     const fallbackAngle = ((state.twoThetaMin ?? 10) + (state.twoThetaMax ?? 90)) / 2;
-    const scanValue = representativePeak?.twoTheta ?? fallbackAngle;
+    const scanValue = options.scanValue ?? representativePeak?.twoTheta ?? fallbackAngle;
     const detectorTwoTheta = representativePeak?.detectorTwoTheta ?? state.detectorTwoTheta ?? scanValue;
     const twoTheta = state.scan === "rocking-curve" ? detectorTwoTheta : scanValue;
     const omega = state.scan === "rocking-curve" ? scanValue : state.omega ?? 0;
-    const theta = twoTheta / 2;
+    const theta = state.scan === "phi-2theta-chi" ? (state.theta ?? 0) : twoTheta / 2;
     const scale = 2.2;
 
     this.addReferencePlane(scale);
@@ -73,6 +73,7 @@ export class GeometryViewer {
     const { incidentDirection, scatteredDirection } = beamDirections(state, theta, twoTheta, omega);
     this.addBeam(incidentDirection.map((value) => -value * scale), [0, 0, 0], "#d45a3a", "incident");
     this.addBeam([0, 0, 0], scatteredDirection.map((value) => value * scale), "#2f5fa8", "scattered");
+    this.addQVector(state, { twoTheta, omega, theta, scale });
     this.addDetector(scatteredDirection.map((value) => value * scale), twoTheta);
     this.addLabAxes({
       origin: [-1.5, -0.8, -0.95],
@@ -272,6 +273,41 @@ export class GeometryViewer {
     );
     detector.position.copy(position);
     this.content.add(detector);
+  }
+
+  addQVector(state, { twoTheta, omega, theta, scale }) {
+    const q = momentumTransferForScan({
+      scan: state.scan,
+      twoTheta,
+      wavelength: state.wavelength,
+      omega,
+      theta
+    });
+    const qVector = [q.qx, q.qy, q.qz];
+    const qMagnitude = lengthLab(qVector);
+    if (qMagnitude < 1e-10) return;
+
+    const direction = labToThree(scaleLab(qVector, 1 / qMagnitude)).normalize();
+    const normalizedMagnitude = Math.max(0, Math.min(1, (qMagnitude * state.wavelength) / 2));
+    const displayLength = Math.max(0.08, normalizedMagnitude * scale * 1.08);
+    this.addSolidArrow({
+      from: new THREE.Vector3(0, 0, 0),
+      direction,
+      length: displayLength,
+      color: "#7f56d9",
+      headLength: 0.22,
+      headRadius: 0.1,
+      shaftRadius: 0.03
+    });
+
+    const worldUp = new THREE.Vector3(0, 1, 0);
+    let labelOffset = new THREE.Vector3().crossVectors(direction, worldUp);
+    if (labelOffset.lengthSq() < 1e-4) {
+      labelOffset = new THREE.Vector3().crossVectors(direction, new THREE.Vector3(1, 0, 0));
+    }
+    labelOffset.normalize().multiplyScalar(0.18);
+    const labelPosition = direction.clone().multiplyScalar(displayLength + 0.14).add(labelOffset);
+    this.addText("Q", labelPosition, "#7f56d9", 0.22);
   }
 
   addText(text, position, color, scale) {

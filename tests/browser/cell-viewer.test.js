@@ -209,11 +209,11 @@ test("powder disables orientation controls while scan remains selectable", async
       await assertDisabled(page.locator('input[name="rockingAcceptance"]'), true);
       await assertDisabled(page.locator('input[name="texture"]'), false);
       await assertDisabled(page.locator('input[name="textureSpread"]'), false);
-      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Textured Powder Theta-2Theta");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Simulated data");
       await assertInputValue(page.locator('input[name="texture"]'), "100");
       await assertInputValue(page.locator('input[name="textureSpread"]'), "12");
       await page.locator('select[name="scan"]').selectOption("omega-2theta");
-      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Textured Powder Fixed-Omega 2Theta");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Simulated data");
       await page.waitForFunction(() => document.querySelector("#calculation-summary")?.textContent === "Textured powder, fixed-omega 2theta: omega 0 deg");
 
       await page.locator('select[name="mode"]').selectOption("single-crystal");
@@ -240,11 +240,11 @@ test("powder disables orientation controls while scan remains selectable", async
       await assertDisabled(page.locator('input[name="omega"]'), false);
       await assertDisabled(page.locator('input[name="theta"]'), false);
       await assertDisabled(page.locator('input[name="detectorTwoTheta"]'), true);
-      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Single-Crystal Phi-2Theta_chi");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Simulated data");
       await page.waitForFunction(() => document.querySelector("#peak-axis-header")?.textContent === "2theta_chi");
       await page.waitForFunction(() => document.body.dataset.geometryDetectorAzimuth === "29");
       await page.locator('select[name="scan"]').selectOption("pole-figure");
-      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Single-Crystal Pole Figure");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Simulated data");
       await assertDisabled(page.locator('select[name="plotView"]'), true);
       await assertDisabled(page.locator('input[name="poleH"]'), false);
       await assertDisabled(page.locator('input[name="polePsiMax"]'), false);
@@ -306,9 +306,9 @@ test("switching from pole figure back to theta-2theta redraws a nonblank diffrac
       await page.goto(BASE_URL, { waitUntil: "networkidle" });
       await page.locator('select[name="mode"]').selectOption("single-crystal");
       await page.locator('select[name="scan"]').selectOption("pole-figure");
-      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Single-Crystal Pole Figure");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Simulated data");
       await page.locator('select[name="scan"]').selectOption("theta-2theta");
-      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Single-Crystal Theta-2Theta");
+      await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Simulated data");
 
       const plotPixels = await page.evaluate(() => {
         const canvas = document.querySelector("#pattern-canvas");

@@ -1,5 +1,5 @@
 import { CellViewer, atomColor } from "./cell-viewer.js?v=20260619-1";
-import { GeometryViewer } from "./geometry-viewer.js?v=20260619-1";
+import { GeometryViewer } from "./geometry-viewer.js?v=20260622-2";
 import {
   SUPPORTED_SPACE_GROUPS,
   crystalliteOrientationSamples,
@@ -39,6 +39,10 @@ const scanMaxLabel = document.querySelector("#scan-max-label");
 const peakAxisHeader = document.querySelector("#peak-axis-header");
 const secondaryAngleHeader = document.querySelector("#secondary-angle-header");
 const geometryModeLabel = document.querySelector("#geometry-mode-label");
+const geometryAnimationControls = document.querySelector("#geometry-animation-controls");
+const geometryPlayToggle = document.querySelector("#geometry-play-toggle");
+const geometryResetButton = document.querySelector("#geometry-reset");
+const geometryScanReadout = document.querySelector("#geometry-scan-readout");
 const beamEnergy = document.querySelector("#beam-energy");
 const expandedAtoms = document.querySelector("#expanded-atoms");
 const atomsLegend = document.querySelector("#atoms-legend");
@@ -72,6 +76,12 @@ let lastSimulatedStateKey = null;
 let lastSimulatedPayload = null;
 let lastRenderedScan = null;
 let scheduledRenderToken = 0;
+let latestGeometryState = null;
+let latestGeometryPeaks = [];
+let geometryAnimationFrameId = 0;
+let geometryAnimationPlaying = false;
+let geometryAnimationStartedAt = 0;
+let geometryAnimationScanValue = null;
 
 populateSpaceGroupOptions();
 form.addEventListener("input", handleFormInput);
@@ -87,6 +97,8 @@ snapCellView.addEventListener("change", update);
 showCompleteCell.addEventListener("change", update);
 yLogScaleInput.addEventListener("change", update);
 simulateButton.addEventListener("click", () => update({ forceSimulation: true }));
+geometryPlayToggle.addEventListener("click", toggleGeometryAnimation);
+geometryResetButton.addEventListener("click", resetGeometryAnimation);
 update();
 
 function readState() {
@@ -166,12 +178,15 @@ function update({ forceSimulation = false } = {}) {
     updateCifSymmetryText(state);
     updateCellLegend(state.atoms);
     orientationReadout.textContent = `${state.orientation.roll} / ${state.orientation.pitch} / ${state.orientation.yaw}`;
+    latestGeometryState = state;
 
     const expensive = requiresManualSimulation(state);
     const stateKey = simulationStateKey(state);
     if (expensive && !state.autoUpdateHeavy && !forceSimulation && stateKey !== lastSimulatedStateKey) {
       showPendingSimulation(state);
-      geometryViewer.update(state, []);
+      latestGeometryPeaks = [];
+      syncGeometryAnimationUI(state);
+      renderGeometryFrame();
       return;
     }
 
@@ -190,7 +205,9 @@ function update({ forceSimulation = false } = {}) {
 
     hidePendingSimulation();
     renderSimulation(state, payload);
-    geometryViewer.update(state, payload.result.peaks);
+    latestGeometryPeaks = payload.result.peaks;
+    syncGeometryAnimationUI(state);
+    renderGeometryFrame();
     scheduleFollowupRender(state, payload);
     lastRenderedScan = state.scan;
   } catch (error) {
@@ -198,6 +215,104 @@ function update({ forceSimulation = false } = {}) {
     hidePendingSimulation();
     peakCount.textContent = error.message;
   }
+}
+
+function syncGeometryAnimationUI(state) {
+  const animatable = geometryAnimationSupported(state);
+  geometryAnimationControls.hidden = !animatable;
+  if (!animatable) {
+    stopGeometryAnimation();
+    return;
+  }
+  geometryPlayToggle.textContent = geometryAnimationPlaying ? "Pause" : "Play";
+  geometryScanReadout.textContent = geometryReadoutText(state, geometryCurrentScanValue(state));
+}
+
+function geometryAnimationSupported(state) {
+  return ["theta-2theta", "omega-2theta", "rocking-curve", "phi-2theta-chi"].includes(state.scan);
+}
+
+function geometryCurrentScanValue(state) {
+  if (!geometryAnimationPlaying) {
+    return geometryAnimationScanValue ?? state.twoThetaMin;
+  }
+  const span = Math.max(0.001, state.twoThetaMax - state.twoThetaMin);
+  const periodMs = 5000;
+  const elapsed = performance.now() - geometryAnimationStartedAt;
+  const phase = (elapsed % periodMs) / periodMs;
+  return state.twoThetaMin + span * phase;
+}
+
+function geometryReadoutText(state, value) {
+  if (state.scan === "rocking-curve") return `omega ${value.toFixed(1)} deg`;
+  if (state.scan === "phi-2theta-chi") return `2theta_chi ${value.toFixed(1)} deg`;
+  return `2theta ${value.toFixed(1)} deg`;
+}
+
+function renderGeometryFrame() {
+  if (!latestGeometryState) return;
+  const options = {};
+  if (geometryAnimationSupported(latestGeometryState)) {
+    const scanValue = geometryCurrentScanValue(latestGeometryState);
+    options.scanValue = scanValue;
+    if (latestGeometryState.scan === "phi-2theta-chi") {
+      options.representativePeak = nearestPeakForScanValue(latestGeometryPeaks, scanValue);
+    }
+  }
+  geometryViewer.update(latestGeometryState, latestGeometryPeaks, options);
+  if (geometryAnimationSupported(latestGeometryState)) {
+    geometryScanReadout.textContent = geometryReadoutText(latestGeometryState, options.scanValue ?? geometryCurrentScanValue(latestGeometryState));
+    geometryPlayToggle.textContent = geometryAnimationPlaying ? "Pause" : "Play";
+  }
+}
+
+function nearestPeakForScanValue(peaks, scanValue) {
+  let bestPeak = null;
+  let bestError = Infinity;
+  for (const peak of peaks) {
+    if (!Number.isFinite(peak?.twoTheta) || !Number.isFinite(peak?.phi)) continue;
+    const error = Math.abs(peak.twoTheta - scanValue);
+    if (error < bestError) {
+      bestPeak = peak;
+      bestError = error;
+    }
+  }
+  return bestPeak;
+}
+
+function toggleGeometryAnimation() {
+  if (!latestGeometryState || !geometryAnimationSupported(latestGeometryState)) return;
+  if (geometryAnimationPlaying) {
+    geometryAnimationScanValue = geometryCurrentScanValue(latestGeometryState);
+    stopGeometryAnimation();
+    renderGeometryFrame();
+    return;
+  }
+  const currentValue = geometryCurrentScanValue(latestGeometryState);
+  geometryAnimationPlaying = true;
+  geometryAnimationStartedAt = performance.now() - ((currentValue - latestGeometryState.twoThetaMin) / Math.max(0.001, latestGeometryState.twoThetaMax - latestGeometryState.twoThetaMin)) * 5000;
+  stepGeometryAnimation();
+}
+
+function resetGeometryAnimation() {
+  stopGeometryAnimation();
+  if (latestGeometryState) geometryAnimationScanValue = latestGeometryState.twoThetaMin;
+  renderGeometryFrame();
+}
+
+function stopGeometryAnimation() {
+  geometryAnimationPlaying = false;
+  if (geometryAnimationFrameId) {
+    cancelAnimationFrame(geometryAnimationFrameId);
+    geometryAnimationFrameId = 0;
+  }
+  if (geometryPlayToggle) geometryPlayToggle.textContent = "Play";
+}
+
+function stepGeometryAnimation() {
+  if (!geometryAnimationPlaying) return;
+  renderGeometryFrame();
+  geometryAnimationFrameId = requestAnimationFrame(stepGeometryAnimation);
 }
 
 function updateOrientationAvailability(state) {
