@@ -50,7 +50,6 @@ export class GeometryViewer {
     const theta = twoTheta / 2;
     const scale = 2.2;
 
-    this.addLabAxes(scale * 1.15);
     this.addReferencePlane(scale);
     this.addDetectorArc(scale, state);
     if (state.mode === "powder") {
@@ -75,11 +74,14 @@ export class GeometryViewer {
     this.addBeam(incidentDirection.map((value) => -value * scale), [0, 0, 0], "#d45a3a", "incident");
     this.addBeam([0, 0, 0], scatteredDirection.map((value) => value * scale), "#2f5fa8", "scattered");
     this.addDetector(scatteredDirection.map((value) => value * scale), twoTheta);
+    this.addLabAxes({
+      origin: [-1.5, -0.8, -0.95],
+      length: 0.72,
+      labelScale: 0.24
+    });
 
-    if (isThetaTwoThetaGeometry(state)) {
-      this.addText(`theta ${theta.toFixed(1)} deg`, labToThree([0.2, 0, 0.55]), "#263140", 0.18);
-    } else if (state.scan === "rocking-curve") {
-      this.addText(`omega ${omega.toFixed(1)} deg`, labToThree([0.2, 0, 0.55]), "#263140", 0.18);
+    if (state.scan === "rocking-curve") {
+      this.addText(`omega ${omega.toFixed(1)} deg`, labToThree([0.2, 0, 0.55]), "#263140", 0.28);
     }
     document.body.dataset.geometrySampleOrientation = orientationDatasetValue(state.orientation);
     document.body.dataset.geometrySampleAngle = String(state.orientation.pitch);
@@ -88,16 +90,31 @@ export class GeometryViewer {
     this.renderer.render(this.scene, this.camera);
   }
 
-  addLabAxes(length) {
+  addLabAxes({ origin = [0, 0, 0], length = 1, labelScale = 0.32 } = {}) {
     const axes = [
       { direction: [1, 0, 0], color: "#c84a31", label: "x" },
       { direction: [0, 1, 0], color: "#2e766f", label: "y" },
       { direction: [0, 0, 1], color: "#2f5fa8", label: "z" }
     ];
+    const originVector = labToThree(origin);
     for (const axis of axes) {
-      this.content.add(new THREE.ArrowHelper(labToThree(axis.direction).normalize(), labToThree([0, 0, 0]), length, axis.color, 0.18, 0.08));
-      this.addText(axis.label, labToThree(axis.direction.map((value) => value * (length + 0.2))), axis.color, 0.22);
+      this.addSolidArrow({
+        from: originVector.clone(),
+        direction: labToThree(axis.direction).normalize(),
+        length,
+        color: axis.color,
+        headLength: 0.19,
+        headRadius: 0.09,
+        shaftRadius: 0.032
+      });
+      this.addText(
+        axis.label,
+        labToThree(addLab(origin, axis.direction.map((value) => value * (length + 0.16)))),
+        axis.color,
+        labelScale
+      );
     }
+    this.addText("lab", labToThree(addLab(origin, [-0.12, 0.1, -0.16])), "#4c5668", 0.2);
   }
 
   addReferencePlane(scale) {
@@ -203,7 +220,7 @@ export class GeometryViewer {
       opacity: options.edgeOpacity ?? 1
     })));
 
-    this.addText(options.label ?? "unit cell", labToThree([0, -1.05, Number.isFinite(options.phi) ? -0.48 : -0.25]), options.edgeColor ?? "#263140", 0.16);
+    this.addText(options.label ?? "unit cell", labToThree([0, -1.05, Number.isFinite(options.phi) ? -0.48 : -0.25]), options.edgeColor ?? "#263140", 0.28);
   }
 
   addPowderAverageSphere() {
@@ -223,7 +240,7 @@ export class GeometryViewer {
     this.content.add(new THREE.Line(equator, new THREE.LineBasicMaterial({ color: "#263140" })));
     const meridian = new THREE.BufferGeometry().setFromPoints(circlePoints(0.8, "zy"));
     this.content.add(new THREE.Line(meridian, new THREE.LineBasicMaterial({ color: "#667085" })));
-    this.addText("powder average", labToThree([0, -1.05, -0.25]), "#263140", 0.16);
+    this.addText("powder average", labToThree([0, -1.05, -0.25]), "#263140", 0.28);
   }
 
   addBeam(fromLab, toLab, color, label) {
@@ -232,8 +249,19 @@ export class GeometryViewer {
     const direction = to.clone().sub(from);
     const length = direction.length();
     if (length <= 0) return;
-    this.content.add(new THREE.ArrowHelper(direction.clone().normalize(), from, length, color, 0.2, 0.08));
-    this.addText(label, from.clone().lerp(to, 0.35).add(new THREE.Vector3(0, 0.16, 0)), color, 0.14);
+    this.addSolidArrow({
+      from,
+      direction: direction.clone().normalize(),
+      length,
+      color,
+      headLength: 0.28,
+      headRadius: 0.12,
+      shaftRadius: 0.04
+    });
+    const labelPosition = label === "scattered"
+      ? to.clone().add(new THREE.Vector3(0.12, 0.18, 0))
+      : from.clone().lerp(to, 0.35).add(new THREE.Vector3(0, 0.16, 0));
+    this.addText(label, labelPosition, color, 0.24);
   }
 
   addDetector(positionLab, twoTheta) {
@@ -244,7 +272,6 @@ export class GeometryViewer {
     );
     detector.position.copy(position);
     this.content.add(detector);
-    this.addText(`detector ${twoTheta.toFixed(1)} deg`, position.clone().add(new THREE.Vector3(0.12, 0.18, 0)), "#263140", 0.14);
   }
 
   addText(text, position, color, scale) {
@@ -252,6 +279,39 @@ export class GeometryViewer {
     label.position.copy(position);
     label.scale.set(label.userData.aspect * scale, scale, 1);
     this.content.add(label);
+  }
+
+  addSolidArrow({ from, direction, length, color, headLength, headRadius, shaftRadius }) {
+    const safeHeadLength = Math.min(headLength, Math.max(length * 0.45, 0.001));
+    const shaftLength = Math.max(length - safeHeadLength, 0.001);
+    const material = new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.35,
+      metalness: 0.04
+    });
+
+    const group = new THREE.Group();
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(shaftRadius, shaftRadius, shaftLength, 18),
+      material
+    );
+    shaft.position.y = shaftLength / 2;
+    group.add(shaft);
+
+    const head = new THREE.Mesh(
+      new THREE.ConeGeometry(headRadius, safeHeadLength, 20),
+      material
+    );
+    head.position.y = shaftLength + safeHeadLength / 2;
+    group.add(head);
+
+    const quaternion = new THREE.Quaternion().setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0),
+      direction.clone().normalize()
+    );
+    group.quaternion.copy(quaternion);
+    group.position.copy(from);
+    this.content.add(group);
   }
 
   resize() {
