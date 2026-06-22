@@ -173,8 +173,7 @@ Si 0.25 0.75 0.75</textarea>
       <section class="panel data-panel" aria-labelledby="data-title">
         <div class="panel-header">
           <div>
-            <p class="eyebrow">Simulated data</p>
-            <h2 id="data-title">Powder Pattern</h2>
+            <h2 id="data-title">Simulated data</h2>
           </div>
           <div class="data-header-actions">
             <label id="log-scale-toggle" class="inline-toggle">
@@ -208,21 +207,15 @@ Si 0.25 0.75 0.75</textarea>
         </div>
       </section>
 
-      <section class="panel visual-panel" aria-labelledby="visual-title">
-        <div class="panel-header">
-          <div>
-            <p class="eyebrow">Structure view</p>
-            <h2 id="visual-title">Crystal Orientation and Geometry</h2>
-          </div>
-          <output id="orientation-readout">0 / 0 / 0</output>
-        </div>
+      <section class="panel visual-panel" aria-label="Structure and geometry views">
         <div class="visual-stack">
           <section class="visual-section">
             <div class="visual-title-row">
-              <h3>Inspect Cell</h3>
+              <h3>Structure View</h3>
               <span class="inline-toggle-group">
                 <label class="inline-toggle"><input id="show-complete-cell" type="checkbox"> Fill unit cell</label>
                 <label class="inline-toggle"><input id="snap-cell-view" type="checkbox"> Snap to crystal orientation</label>
+                <output id="orientation-readout">0 / 0 / 0</output>
               </span>
             </div>
             <div id="cell-viewer" class="cell-viewer" role="img" aria-label="3D unit cell and atoms">

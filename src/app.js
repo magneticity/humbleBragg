@@ -34,7 +34,6 @@ const geometryViewer = new GeometryViewer(document.querySelector("#geometry-view
 const peaksBody = document.querySelector("#peaks-body");
 const peakCount = document.querySelector("#peak-count");
 const orientationReadout = document.querySelector("#orientation-readout");
-const dataTitle = document.querySelector("#data-title");
 const scanMinLabel = document.querySelector("#scan-min-label");
 const scanMaxLabel = document.querySelector("#scan-max-label");
 const peakAxisHeader = document.querySelector("#peak-axis-header");
@@ -154,7 +153,6 @@ function update({ forceSimulation = false } = {}) {
     updateOrientationAvailability(state);
     cellViewer.configure(cellViewerOptions());
     cellViewer.update(cellViewerState(state));
-    dataTitle.textContent = patternTitle(state);
     geometryModeLabel.textContent = geometryLabel(state);
     calculationSummary.textContent = calculationLabel(state);
     updateScanText(state);
@@ -1627,19 +1625,6 @@ function secondaryAngleValue(peak, state) {
   return peak.detectorAzimuth.toFixed(1);
 }
 
-function patternTitle(state) {
-  if (state.plotView === "reciprocal-space-map") return "Reciprocal-Space Map";
-  if (state.scan === "pole-figure") {
-    if (state.mode === "single-crystal") return "Single-Crystal Pole Figure";
-    if (state.mode === "textured-powder") return "Textured Powder Pole Figure";
-    return "Powder Pole Figure";
-  }
-  const scanTitle = scanTitleText(state.scan);
-  if (state.mode === "single-crystal") return `Single-Crystal ${scanTitle}`;
-  if (state.mode === "textured-powder") return `Textured Powder ${scanTitle}`;
-  return `Powder ${scanTitle}`;
-}
-
 function geometryLabel(state) {
   if (state.scan === "pole-figure") return "selected hkl pole distribution in the sample frame";
   if (state.mode === "single-crystal" && state.scan === "phi-2theta-chi") return "in-plane scan about lab z";
@@ -1690,14 +1675,6 @@ function calculationLabel(state) {
   if (state.mode === "single-crystal") return `Single crystal, ${scan}: orientation plus rocking acceptance`;
   if (state.mode === "textured-powder") return `Textured powder, ${scan}: Gaussian orientation distribution`;
   return `Powder, ${scan}: random crystallite orientation`;
-}
-
-function scanTitleText(scan) {
-  if (scan === "omega-2theta") return "Fixed-Omega 2Theta";
-  if (scan === "phi-2theta-chi") return "Phi-2Theta_chi";
-  if (scan === "rocking-curve") return "Rocking Curve";
-  if (scan === "pole-figure") return "Pole Figure";
-  return "Theta-2Theta";
 }
 
 function scanAxisLabel(scan) {
