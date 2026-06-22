@@ -99,9 +99,12 @@ textarea {
 }
 
 .setup-logo {
-  width: min(100%, 220px);
+  width: 220px;
+  max-width: 100%;
   height: auto;
   max-height: 96px;
+  object-fit: contain;
+  flex: 0 1 220px;
 }
 
 .setup-content-header {
