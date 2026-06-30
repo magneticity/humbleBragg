@@ -242,7 +242,7 @@ test("powder disables orientation controls while scan remains selectable", async
       await assertDisabled(page.locator('input[name="detectorTwoTheta"]'), true);
       await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Simulated data");
       await page.waitForFunction(() => document.querySelector("#peak-axis-header")?.textContent === "2theta_chi");
-      await page.waitForFunction(() => document.body.dataset.geometryDetectorAzimuth === "29");
+      await page.waitForFunction(() => document.body.dataset.geometryDetectorAzimuth === "58");
       await page.locator('select[name="scan"]').selectOption("pole-figure");
       await page.waitForFunction(() => document.querySelector("#data-title")?.textContent === "Simulated data");
       await assertDisabled(page.locator('select[name="plotView"]'), true);
@@ -334,7 +334,7 @@ test("switching from pole figure back to theta-2theta redraws a nonblank diffrac
   }
 });
 
-test("in-plane geometry shows a ghost cell at the solved phi", async () => {
+test("in-plane geometry couples phi to half of 2theta_chi", async () => {
   const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
     stdio: "ignore"
   });
@@ -357,13 +357,45 @@ test("in-plane geometry shows a ghost cell at the solved phi", async () => {
       await page.locator('input[name="twoThetaMax"]').fill("29");
       await page.waitForTimeout(600);
       const state = await page.evaluate(() => ({
-        peakCount: document.querySelector("#peak-count")?.textContent,
-        ghostPhi: document.body.dataset.geometryGhostPhi,
+        samplePhi: document.body.dataset.geometrySamplePhi,
+        detectorAzimuth: document.body.dataset.geometryDetectorAzimuth,
         rows: [...document.querySelectorAll("#peaks-body tr")].map((row) => row.textContent),
         values: Object.fromEntries([...new FormData(document.querySelector("#setup-form")).entries()])
       }));
-      assert.notEqual(state.peakCount, "0 peaks", JSON.stringify(state));
-      await page.waitForFunction(() => document.body.dataset.geometryGhostPhi !== "");
+      await page.waitForFunction(() => document.body.dataset.geometrySamplePhi !== "");
+      assert.equal(Number(state.samplePhi), 14, JSON.stringify(state));
+      assert.equal(Number(state.detectorAzimuth), 28, JSON.stringify(state));
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    server.kill();
+  }
+});
+
+test("geometry animation pause freezes the scan state", async () => {
+  const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
+    stdio: "ignore"
+  });
+
+  try {
+    await waitForServer();
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+      const errors = collectPageErrors(page);
+      await page.goto(BASE_URL, { waitUntil: "networkidle" });
+      await page.locator('select[name="mode"]').selectOption("single-crystal");
+      await page.locator('select[name="scan"]').selectOption("theta-2theta");
+      await page.locator("#geometry-play-toggle").click();
+      await page.waitForTimeout(900);
+      await page.locator("#geometry-play-toggle").click();
+      await page.waitForFunction(() => document.querySelector("#geometry-play-toggle")?.textContent === "Play");
+      const paused = await page.evaluate(() => document.body.dataset.geometryDetectorAzimuth);
+      await page.waitForTimeout(900);
+      const after = await page.evaluate(() => document.body.dataset.geometryDetectorAzimuth);
+      assert.equal(after, paused, JSON.stringify({ paused, after }));
       assert.deepEqual(errors, []);
     } finally {
       await browser.close();

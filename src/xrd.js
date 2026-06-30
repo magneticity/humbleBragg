@@ -236,7 +236,7 @@ export function beamDirectionsForScan({
   if (normalized === "phi-2theta-chi") {
     const omegaRad = omega * DEG_TO_RAD;
     const thetaRad = theta * DEG_TO_RAD;
-    const thetaChiRad = (twoTheta * DEG_TO_RAD) / 2;
+    const thetaChiRad = twoTheta * DEG_TO_RAD;
     return {
       incident: [Math.cos(omegaRad), 0, -Math.sin(omegaRad)],
       outgoing: [
@@ -877,11 +877,11 @@ function simulateTexturedInPlanePattern({
         if (targetCosChi < -1 || targetCosChi > 1) continue;
 
         for (const sign of [-1, 1]) {
-          const thetaChi = sign * Math.acos(clamp(targetCosChi, -1, 1)) / DEG_TO_RAD;
-          const twoThetaChi = 2 * thetaChi;
-          if (twoThetaChi < twoThetaMin || twoThetaChi > twoThetaMax) continue;
+          const detectorAzimuth = sign * Math.acos(clamp(targetCosChi, -1, 1)) / DEG_TO_RAD;
+          const phi = detectorAzimuth / 2;
+          if (detectorAzimuth < twoThetaMin || detectorAzimuth > twoThetaMax) continue;
 
-          const chiRad = thetaChi * DEG_TO_RAD;
+          const chiRad = detectorAzimuth * DEG_TO_RAD;
           const outgoing = [
             Math.cos(thetaRad) * Math.cos(chiRad),
             Math.cos(thetaRad) * Math.sin(chiRad),
@@ -897,7 +897,11 @@ function simulateTexturedInPlanePattern({
           if (baseIntensity < 1e-8) continue;
 
           const qDirection = scale(q, 1 / qLength);
-          const textureWeight = orientationDistributionWeight(scale(gCrystal, 1 / gLength), qDirection, orientation);
+          const textureWeight = orientationDistributionWeight(
+            scale(gCrystal, 1 / gLength),
+            qDirection,
+            rotateOrientationAroundZ(orientation, phi)
+          );
           const orientationWeight = (1 - textureStrength) + textureStrength * textureWeight;
           const intensity = baseIntensity * orientationWeight;
           if (intensity < 1e-10) continue;
@@ -907,10 +911,11 @@ function simulateTexturedInPlanePattern({
             k,
             l,
             d,
-            twoTheta: twoThetaChi,
+            twoTheta: detectorAzimuth,
             intensity,
             textureWeight,
-            detectorAzimuth: thetaChi,
+            detectorAzimuth,
+            phi,
             scatteringTwoTheta
           });
         }
@@ -936,6 +941,7 @@ function addTextureWeightedPeak(groups, peak) {
         l: peak.l,
         d: peak.d,
         detectorAzimuth: peak.detectorAzimuth,
+        phi: peak.phi,
         scatteringTwoTheta: peak.scatteringTwoTheta
       });
     }
@@ -1806,20 +1812,20 @@ export function simulateSingleCrystalInPlanePattern({
         const gLabAtPhiZero = rotateVector(gCrystal, orientation);
         const gLength = length(gLabAtPhiZero);
         const d = 1 / gLength;
-        const gInPlaneLength = Math.hypot(gLabAtPhiZero[0], gLabAtPhiZero[1]);
         const targetCosChi = (
           Math.cos(thetaRad) ** 2
           + Math.cos(omegaRad) ** 2
-          - (wavelength * gInPlaneLength) ** 2
+          + (Math.sin(thetaRad) + Math.sin(omegaRad)) ** 2
+          - (wavelength * gLength) ** 2
         ) / inPlaneDenominator;
         if (targetCosChi < -1 || targetCosChi > 1) continue;
 
         for (const sign of [-1, 1]) {
-          const thetaChi = sign * Math.acos(clamp(targetCosChi, -1, 1)) / DEG_TO_RAD;
-          const twoThetaChi = 2 * thetaChi;
-          if (twoThetaChi < twoThetaMin || twoThetaChi > twoThetaMax) continue;
+          const detectorAzimuth = sign * Math.acos(clamp(targetCosChi, -1, 1)) / DEG_TO_RAD;
+          const phi = detectorAzimuth / 2;
+          if (detectorAzimuth < twoThetaMin || detectorAzimuth > twoThetaMax) continue;
 
-          const chiRad = thetaChi * DEG_TO_RAD;
+          const chiRad = detectorAzimuth * DEG_TO_RAD;
           const outgoing = [
             Math.cos(thetaRad) * Math.cos(chiRad),
             Math.cos(thetaRad) * Math.sin(chiRad),
@@ -1829,7 +1835,6 @@ export function simulateSingleCrystalInPlanePattern({
           const qLength = length(q);
           if (qLength === 0) continue;
 
-          const phi = inPlaneRotationToMatch(gLabAtPhiZero, q);
           const gLab = rotateAroundZ(gLabAtPhiZero, phi);
           const vectorError = length(add(gLab, scale(q, -1)));
           const tolerance = Math.max(qLength * Math.sin(Math.max(acceptance, 0.001) * DEG_TO_RAD), 1e-8);
@@ -1848,12 +1853,12 @@ export function simulateSingleCrystalInPlanePattern({
             k,
             l,
             d,
-            twoTheta: twoThetaChi,
+            twoTheta: detectorAzimuth,
             intensity,
             relativeIntensity: intensity,
             multiplicity: 1,
             angularError,
-            detectorAzimuth: thetaChi,
+            detectorAzimuth,
             phi,
             scatteringTwoTheta
           });
@@ -2356,10 +2361,12 @@ function rotateAroundZ(point, angleDegrees) {
   ];
 }
 
-function inPlaneRotationToMatch(vector, target) {
-  const vectorAngle = Math.atan2(vector[1], vector[0]);
-  const targetAngle = Math.atan2(target[1], target[0]);
-  return wrapDegrees((targetAngle - vectorAngle) / DEG_TO_RAD);
+function rotateOrientationAroundZ(orientation = {}, angleDegrees) {
+  const baseMatrix = orientation.matrix ?? orientationMatrix(orientation);
+  return {
+    ...orientation,
+    matrix: multiplyMatrices(axisAngleMatrix([0, 0, 1], angleDegrees), baseMatrix)
+  };
 }
 
 function wrapDegrees(angle) {

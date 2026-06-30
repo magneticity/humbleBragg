@@ -48,6 +48,9 @@ export class GeometryViewer {
     const twoTheta = state.scan === "rocking-curve" ? detectorTwoTheta : scanValue;
     const omega = state.scan === "rocking-curve" ? scanValue : state.omega ?? 0;
     const theta = state.scan === "phi-2theta-chi" ? (state.theta ?? 0) : twoTheta / 2;
+    const animatedPhi = state.scan === "phi-2theta-chi"
+      ? scanValue / 2
+      : null;
     const scale = 2.2;
 
     this.addReferencePlane(scale);
@@ -56,24 +59,15 @@ export class GeometryViewer {
       this.addPowderAverageSphere();
     } else {
       this.addCrystalCell(state, {
-        label: state.scan === "phi-2theta-chi" ? "phi 0" : "unit cell"
+        phi: animatedPhi,
+        label: Number.isFinite(animatedPhi) ? `phi ${animatedPhi.toFixed(1)} deg` : "unit cell"
       });
-      if (state.scan === "phi-2theta-chi" && Number.isFinite(representativePeak?.phi)) {
-        this.addCrystalCell(state, {
-          phi: representativePeak.phi,
-          color: "#d45a3a",
-          edgeColor: "#d45a3a",
-          opacity: 0.16,
-          edgeOpacity: 0.5,
-          label: `phi ${representativePeak.phi.toFixed(1)} deg`
-        });
-      }
     }
 
     const { incidentDirection, scatteredDirection } = beamDirections(state, theta, twoTheta, omega);
     this.addBeam(incidentDirection.map((value) => -value * scale), [0, 0, 0], "#d45a3a", "incident");
     this.addBeam([0, 0, 0], scatteredDirection.map((value) => value * scale), "#2f5fa8", "scattered");
-    this.addQVector(state, { twoTheta, omega, theta, scale });
+    this.addQVector(state, { twoTheta, omega, theta, scale, incidentDirection, scatteredDirection });
     this.addDetector(scatteredDirection.map((value) => value * scale), twoTheta);
     this.addLabAxes({
       origin: [-1.5, -0.8, -0.95],
@@ -86,8 +80,8 @@ export class GeometryViewer {
     }
     document.body.dataset.geometrySampleOrientation = orientationDatasetValue(state.orientation);
     document.body.dataset.geometrySampleAngle = String(state.orientation.pitch);
-    document.body.dataset.geometryDetectorAzimuth = state.scan === "phi-2theta-chi" ? String(twoTheta / 2) : String(twoTheta);
-    document.body.dataset.geometryGhostPhi = Number.isFinite(representativePeak?.phi) ? String(representativePeak.phi) : "";
+    document.body.dataset.geometryDetectorAzimuth = state.scan === "phi-2theta-chi" ? String(twoTheta) : String(twoTheta);
+    document.body.dataset.geometrySamplePhi = Number.isFinite(animatedPhi) ? String(animatedPhi) : "";
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -275,7 +269,7 @@ export class GeometryViewer {
     this.content.add(detector);
   }
 
-  addQVector(state, { twoTheta, omega, theta, scale }) {
+  addQVector(state, { twoTheta, omega, theta, scale, incidentDirection, scatteredDirection }) {
     const q = momentumTransferForScan({
       scan: state.scan,
       twoTheta,
@@ -287,7 +281,12 @@ export class GeometryViewer {
     const qMagnitude = lengthLab(qVector);
     if (qMagnitude < 1e-10) return;
 
-    const direction = labToThree(scaleLab(qVector, 1 / qMagnitude)).normalize();
+    const sourceBranch = scaleLab(incidentDirection, -1);
+    const bisectorVector = addLab(sourceBranch, scatteredDirection);
+    const bisectorLength = lengthLab(bisectorVector);
+    const direction = bisectorLength > 1e-10
+      ? labToThree(scaleLab(bisectorVector, 1 / bisectorLength)).normalize()
+      : labToThree(scaleLab(qVector, 1 / qMagnitude)).normalize();
     const normalizedMagnitude = Math.max(0, Math.min(1, (qMagnitude * state.wavelength) / 2));
     const displayLength = Math.max(0.08, normalizedMagnitude * scale * 1.08);
     this.addSolidArrow({
@@ -370,7 +369,7 @@ function beamDirections(state, theta, twoTheta, omegaOverride = null) {
   if (state.scan === "phi-2theta-chi") {
     const omega = (state.omega ?? 0) * DEG_TO_RAD;
     const detectorTheta = (state.theta ?? 0) * DEG_TO_RAD;
-    const thetaChi = (twoTheta * DEG_TO_RAD) / 2;
+    const thetaChi = twoTheta * DEG_TO_RAD;
     return {
       incidentDirection: [Math.cos(omega), 0, -Math.sin(omega)],
       scatteredDirection: [
