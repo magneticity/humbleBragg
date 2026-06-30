@@ -1,4 +1,4 @@
-# humbleBragg
+# braggonfly
 
 An early-stage X-ray scattering simulator, starting with X-ray diffraction in simple powder geometries.
 

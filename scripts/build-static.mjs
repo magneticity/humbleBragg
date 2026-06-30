@@ -10,7 +10,7 @@ await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 
 await cp(path.join(root, "src"), path.join(dist, "src"), { recursive: true });
-await cp(path.join(root, "logo.png"), path.join(dist, "logo.png"));
+await cp(path.join(root, "logo_braggonfly.png"), path.join(dist, "logo_braggonfly.png"));
 
 await mkdir(path.join(dist, "vendor", "three", "build"), { recursive: true });
 await mkdir(path.join(dist, "vendor", "three", "examples", "jsm", "controls"), { recursive: true });
