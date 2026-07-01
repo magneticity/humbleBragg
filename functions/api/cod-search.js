@@ -54,8 +54,20 @@ export async function onRequestGet(context) {
     );
   }
 
-  const plans = buildCodSearchPlans(query);
-  const normalizedFormula = normalizeFormulaQuery(query);
+  let plans;
+  let normalizedFormula;
+  try {
+    plans = buildCodSearchPlans(query);
+    normalizedFormula = normalizeFormulaQuery(query);
+  } catch (error) {
+    return json(
+      {
+        error: error instanceof Error ? error.message : "Invalid COD formula query.",
+        results: []
+      },
+      { status: 400 }
+    );
+  }
   const results = [];
   const seen = new Set();
   const searchedFormulas = [];

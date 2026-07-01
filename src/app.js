@@ -643,7 +643,12 @@ async function codApiErrorMessage(response, fallback) {
     if (payload?.error) return payload.error;
   }
   const text = await response.text().catch(() => "");
-  return text.trim() || fallback;
+  const cleaned = text
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || fallback;
 }
 
 function renderSimulation(state, payload) {
