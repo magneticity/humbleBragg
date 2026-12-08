@@ -74,9 +74,9 @@ export async function onRequestGet(context) {
 
   for (const plan of plans) {
     const body = new URLSearchParams(plan.body);
-    let response;
+    let html;
     try {
-      response = await fetchWithTimeout(COD_RESULT_URL, {
+      html = await fetchSearchHtml(COD_RESULT_URL, {
         method: "POST",
         headers: {
           "content-type": "application/x-www-form-urlencoded"
@@ -91,22 +91,11 @@ export async function onRequestGet(context) {
             : "COD search is temporarily unavailable.",
           results: []
         },
-        { status: 504 }
-      );
-    }
-
-    if (!response.ok) {
-      return json(
-        {
-          error: `COD search failed with status ${response.status}.`,
-          results: []
-        },
-        { status: 502 }
+        { status: 503, headers: { "cache-control": "no-store" } }
       );
     }
 
     searchedFormulas.push(plan.body.formula);
-    const html = await response.text();
     const parsed = filterCodResultsByFormula(
       parseCodSearchResults(html, { limit: Math.max(limit * 4, limit) }),
       normalizedFormula.key
@@ -139,14 +128,16 @@ function clampInteger(value, min, max, fallback) {
   return Math.max(min, Math.min(max, parsed));
 }
 
-async function fetchWithTimeout(resource, init) {
+async function fetchSearchHtml(resource, init) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), UPSTREAM_TIMEOUT_MS);
   try {
-    return await fetch(resource, {
+    const response = await fetch(resource, {
       ...init,
       signal: controller.signal
     });
+    if (!response.ok) throw new Error(`COD returned HTTP ${response.status}`);
+    return await response.text();
   } finally {
     clearTimeout(timeout);
   }

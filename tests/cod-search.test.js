@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { onRequestGet as searchCod } from "../functions/api/cod-search.js";
+import { onRequestGet as importCodCif } from "../functions/api/cod-cif.js";
 import { buildCodSearchPlans, filterCodResultsByFormula, MAX_FORMULA_QUERY_LENGTH, normalizeFormulaQuery, parseCodSearchResults } from "../src/cod-search.js";
 
 test("COD search plans normalize formulas and preserve equivalent stoichiometry", () => {
@@ -63,4 +65,21 @@ test("formula normalization rejects excessively long queries", () => {
     () => normalizeFormulaQuery(`Fe${"1".repeat(MAX_FORMULA_QUERY_LENGTH + 1)}`),
     /limited to/
   );
+});
+
+test("COD routes return JSON service errors when upstream returns a gateway page", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response("<html>Bad gateway</html>", {
+    status: 502,
+    headers: { "content-type": "text/html" }
+  }));
+
+  for (const [handler, path] of [
+    [searchCod, "cod-search?q=Si"],
+    [importCodCif, "cod-cif?id=1000233"]
+  ]) {
+    const response = await handler({ request: new Request(`https://example.test/api/${path}`) });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.match((await response.json()).error, /temporarily unavailable/);
+  }
 });

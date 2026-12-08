@@ -415,8 +415,8 @@ async function handleCodSearch() {
 
   try {
     const response = await fetch(`/api/cod-search?q=${encodeURIComponent(query)}&limit=10`);
-    if (!response.ok) {
-      throw new Error(await codApiErrorMessage(response, "COD search is unavailable on this host."));
+    if (!response.ok || !isJsonResponse(response)) {
+      throw new Error(await codApiErrorMessage(response, "COD search is temporarily unavailable. Please try again later."));
     }
     const payload = await response.json();
     const results = Array.isArray(payload.results) ? payload.results : [];
@@ -637,18 +637,15 @@ async function codApiErrorMessage(response, fallback) {
   if (response.status === 404 || response.status === 405) {
     return fallback;
   }
-  const contentType = response.headers.get("content-type") ?? "";
-  if (contentType.includes("application/json")) {
+  if (isJsonResponse(response)) {
     const payload = await response.json().catch(() => null);
-    if (payload?.error) return payload.error;
+    return typeof payload?.error === "string" && payload.error.trim() ? payload.error : fallback;
   }
-  const text = await response.text().catch(() => "");
-  const cleaned = text
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned || fallback;
+  return fallback;
+}
+
+function isJsonResponse(response) {
+  return response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json";
 }
 
 function renderSimulation(state, payload) {

@@ -77,6 +77,35 @@ test("3D unit-cell viewer mounts and renders nonblank WebGL pixels", async () =>
   }
 });
 
+test("COD search shows a short message for a gateway error page", async () => {
+  const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
+    stdio: "ignore"
+  });
+
+  try {
+    await waitForServer();
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.route("**/api/cod-search?*", (route) => route.fulfill({
+        status: 502,
+        contentType: "text/html",
+        body: "<h1>Bad gateway</h1><script>gateway details</script>"
+      }));
+      await page.goto(BASE_URL, { waitUntil: "networkidle" });
+      await page.locator("#cod-query").fill("Si");
+      await page.locator("#cod-search-button").click();
+      await page.getByText("COD search is temporarily unavailable. Please try again later.", { exact: true }).waitFor();
+      assert.equal(await page.locator("#cod-results").isHidden(), true);
+      assert.equal(await page.locator("#cod-search-button").isEnabled(), true);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    server.kill();
+  }
+});
+
 test("diffraction plot renders visible x-axis tick labels", async () => {
   const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1"], {
     stdio: "ignore"
