@@ -13,7 +13,7 @@ export function buildCodSearchPlans(query) {
   }];
 }
 
-export function parseCodSearchResults(html, { limit = 12 } = {}) {
+export function parseCodSearchResults(html, { limit = 12, baseUrl = "https://www.crystallography.net/cod/" } = {}) {
   const rows = [...html.matchAll(/<tr>\s*<td align="center">[\s\S]*?<\/tr>/g)];
   const results = [];
 
@@ -34,8 +34,8 @@ export function parseCodSearchResults(html, { limit = 12 } = {}) {
 
     results.push({
       id: idMatch[2],
-      cifUrl: absoluteCodUrl(cifMatch[1]),
-      entryUrl: absoluteCodUrl(`${idMatch[2]}.html`),
+      cifUrl: new URL(cifMatch[1], baseUrl).toString(),
+      entryUrl: new URL(`${idMatch[2]}.html`, baseUrl).toString(),
       formula: cleanHtmlText(cells[2]),
       spaceGroup: cleanHtmlText(cells[3]),
       cellParameters: {
@@ -92,10 +92,6 @@ function splitHtmlLines(html) {
     .split("\n")
     .map((line) => line.replace(/\s+/g, " ").trim())
     .filter(Boolean);
-}
-
-function absoluteCodUrl(path) {
-  return new URL(path, "https://www.crystallography.net/cod/").toString();
 }
 
 function decodeHtmlEntities(text) {

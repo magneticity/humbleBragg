@@ -83,3 +83,38 @@ test("COD routes return JSON service errors when upstream returns a gateway page
     assert.match((await response.json()).error, /temporarily unavailable/);
   }
 });
+
+test("COD search and CIF import fall back to Granada when the primary server fails", async (t) => {
+  const cif = "# COD record\ndata_1000233\n_cell_length_a 4.0\n";
+  const fetch = t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.hostname === "www.crystallography.net") throw new TypeError("Connection refused");
+    assert.equal(url.hostname, "qiserver.ugr.es");
+    if (url.pathname === "/cod/1000233.cif") return new Response(cif);
+    assert.equal(url.pathname, "/cod/result.php");
+    assert.equal(url.searchParams.get("formula"), "Si");
+    return new Response(`
+      <table id="result_table">
+        <tr>
+          <td align="center"><a href="1000233.html">1000233</a></td>
+          <td><a href="1000233.cif">CIF</a></td>
+          <td>Si</td><td>P 1</td><td>4; 4; 4</td><td>64</td><td>Silicon</td>
+        </tr>
+      </table>
+    `);
+  });
+
+  const searchResponse = await searchCod({
+    request: new Request("https://example.test/api/cod-search?q=Si")
+  });
+  assert.equal(searchResponse.status, 200);
+  const { results } = await searchResponse.json();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].cifUrl, "https://qiserver.ugr.es/cod/1000233.cif");
+
+  const cifResponse = await importCodCif({
+    request: new Request("https://example.test/api/cod-cif?id=1000233")
+  });
+  assert.equal(cifResponse.status, 200);
+  assert.equal(await cifResponse.text(), cif);
+  assert.equal(fetch.mock.callCount(), 4);
+});

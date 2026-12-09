@@ -1,8 +1,7 @@
 import { enforceRateLimit } from "../_lib/rate-limit.js";
 import { json } from "../_lib/http.js";
+import { fetchCodText } from "../_lib/cod-upstream.js";
 
-const COD_CIF_BASE_URL = "https://www.crystallography.net/cod/";
-const UPSTREAM_TIMEOUT_MS = 8000;
 const RATE_LIMIT = { limit: 60, windowMs: 60_000 };
 
 export async function onRequestGet(context) {
@@ -24,7 +23,10 @@ export async function onRequestGet(context) {
 
   let cifText;
   try {
-    cifText = await fetchCifText(`${COD_CIF_BASE_URL}${id}.cif`);
+    ({ body: cifText } = await fetchCodText(
+      `${id}.cif`,
+      (body) => /^(?:\s*#[^\n]*\n)*\s*data_\S+/i.test(body)
+    ));
   } catch (error) {
     return json(
       { error: error.name === "TimeoutError"
@@ -40,18 +42,4 @@ export async function onRequestGet(context) {
       "cache-control": "public, max-age=86400"
     }
   });
-}
-
-async function fetchCifText(resource) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), UPSTREAM_TIMEOUT_MS);
-  try {
-    const response = await fetch(resource, { signal: controller.signal });
-    if (!response.ok || response.headers.get("content-type")?.includes("text/html")) {
-      throw new Error(`Unexpected COD CIF response (HTTP ${response.status})`);
-    }
-    return await response.text();
-  } finally {
-    clearTimeout(timeout);
-  }
 }

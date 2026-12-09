@@ -7,9 +7,8 @@ import {
 } from "../../src/cod-search.js";
 import { json } from "../_lib/http.js";
 import { enforceRateLimit } from "../_lib/rate-limit.js";
+import { fetchCodText } from "../_lib/cod-upstream.js";
 
-const COD_RESULT_URL = "https://www.crystallography.net/cod/result.php";
-const UPSTREAM_TIMEOUT_MS = 8000;
 const RATE_LIMIT = { limit: 20, windowMs: 60_000 };
 
 export async function onRequestGet(context) {
@@ -72,17 +71,14 @@ export async function onRequestGet(context) {
   const seen = new Set();
   const searchedFormulas = [];
 
-  for (const plan of plans) {
-    const body = new URLSearchParams(plan.body);
-    let html;
+  for (const formula of new Set(plans.map((plan) => plan.body.formula))) {
+    const queryParams = new URLSearchParams({ formula, submit: "Search" });
+    let upstream;
     try {
-      html = await fetchSearchHtml(COD_RESULT_URL, {
-        method: "POST",
-        headers: {
-          "content-type": "application/x-www-form-urlencoded"
-        },
-        body
-      });
+      upstream = await fetchCodText(
+        `result.php?${queryParams}`,
+        (html) => /\bid=["']result_table["']|no files matching your search criteria/i.test(html)
+      );
     } catch (error) {
       return json(
         {
@@ -95,9 +91,9 @@ export async function onRequestGet(context) {
       );
     }
 
-    searchedFormulas.push(plan.body.formula);
+    searchedFormulas.push(formula);
     const parsed = filterCodResultsByFormula(
-      parseCodSearchResults(html, { limit: Math.max(limit * 4, limit) }),
+      parseCodSearchResults(upstream.body, { limit: limit * 4, baseUrl: upstream.baseUrl }),
       normalizedFormula.key
     );
     for (const result of parsed) {
@@ -126,19 +122,4 @@ function clampInteger(value, min, max, fallback) {
   const parsed = Number.parseInt(value ?? "", 10);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(min, Math.min(max, parsed));
-}
-
-async function fetchSearchHtml(resource, init) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), UPSTREAM_TIMEOUT_MS);
-  try {
-    const response = await fetch(resource, {
-      ...init,
-      signal: controller.signal
-    });
-    if (!response.ok) throw new Error(`COD returned HTTP ${response.status}`);
-    return await response.text();
-  } finally {
-    clearTimeout(timeout);
-  }
 }
